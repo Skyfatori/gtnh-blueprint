@@ -40,6 +40,11 @@ const smoothstep = (e0, e1, x) => {
 };
 const DEG = Math.PI / 180;
 
+function norm3(v) {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
 function smin(a, b, k) {
   if (k <= 0) return a < b ? a : b;
   const h = clamp(0.5 + (0.5 * (b - a)) / k, 0, 1);
@@ -110,11 +115,11 @@ function buildFingerSegments(origin, splayDeg, curlsDeg, lengths, radii) {
   for (let i = 0; i < lengths.length; i++) {
     cumCurl += curlsDeg[i] * DEG;
     // Constrained FK: curl rotates strictly inside the finger plane (toward +lx), zero lateral twist
-    const dir = [
+    const dir = norm3([
       Math.sin(cumCurl),
       Math.cos(cumCurl) * sy,
       Math.cos(cumCurl) * cz,
-    ];
+    ]);
     const next = [
       p[0] + dir[0] * lengths[i],
       p[1] + dir[1] * lengths[i],
@@ -127,7 +132,7 @@ function buildFingerSegments(origin, splayDeg, curlsDeg, lengths, radii) {
 }
 
 function buildThumbSegments(origin, yawDeg, pitchDeg, curlsDeg, lengths, radii) {
-  // Opposable thumb: starts at (+3.5, +13.0, 12.0), angles forward (+Z), outward (+Y), inward (+X)
+  // Opposable thumb: starts at (+3.2, +13.0, 11.5), angles forward (+Z), outward (+Y), inward (+X)
   const yaw = yawDeg * DEG;
   const pitch = pitchDeg * DEG;
   const segs = [];
@@ -136,13 +141,11 @@ function buildThumbSegments(origin, yawDeg, pitchDeg, curlsDeg, lengths, radii) 
 
   for (let i = 0; i < lengths.length; i++) {
     cIn += curlsDeg[i] * DEG;
-    const raw = [
+    const dir = norm3([
       Math.sin(pitch + cIn),
       Math.cos(pitch + cIn) * Math.sin(yaw) * (1 - 0.35 * i),
       Math.cos(pitch + cIn) * Math.cos(yaw),
-    ];
-    const len = Math.hypot(raw[0], raw[1], raw[2]);
-    const dir = [raw[0] / len, raw[1] / len, raw[2] / len];
+    ]);
     const next = [
       p[0] + dir[0] * lengths[i],
       p[1] + dir[1] * lengths[i],
@@ -154,58 +157,92 @@ function buildThumbSegments(origin, yawDeg, pitchDeg, curlsDeg, lengths, radii) 
   return segs;
 }
 
-// Finger proportions & tightly packed MCP knuckle anchors
-const FINGERS = [
+const CANONICAL_FINGER_SPECS = [
   {
     name: "index",
-    origin: [0.0, 11.5, 34.0],
+    origin: [0.0, 11.8, 34.0],
     splayDeg: 9,
-    curlsDeg: [22, 32, 11],
+    curlsDeg: [22, 32, 10],
     lengths: [15.0, 10.0, 7.5],
-    radii: [3.8, 3.0, 2.3, 1.85],
+    radii: [3.6, 2.9, 2.3, 1.85],
   },
   {
     name: "middle",
     origin: [0.0, 3.5, 36.0],
     splayDeg: 2,
-    curlsDeg: [23, 34, 12],
+    curlsDeg: [23, 34, 11],
     lengths: [17.0, 11.0, 8.0],
-    radii: [4.0, 3.2, 2.4, 1.95],
+    radii: [3.8, 3.1, 2.4, 1.95],
   },
   {
     name: "ring",
-    origin: [0.0, -4.5, 34.0],
-    splayDeg: -5,
-    curlsDeg: [24, 36, 13],
+    origin: [0.0, -4.8, 34.0],
+    splayDeg: -4,
+    curlsDeg: [24, 36, 11],
     lengths: [15.5, 10.0, 7.5],
-    radii: [3.7, 2.9, 2.2, 1.8],
+    radii: [3.5, 2.8, 2.2, 1.8],
   },
   {
     name: "pinky",
-    origin: [0.0, -12.0, 30.0],
-    splayDeg: -12,
-    curlsDeg: [25, 38, 14],
+    origin: [0.0, -12.4, 30.0],
+    splayDeg: -9,
+    curlsDeg: [25, 38, 12],
     lengths: [12.0, 8.0, 6.0],
-    radii: [3.1, 2.4, 1.8, 1.45],
+    radii: [3.0, 2.3, 1.8, 1.45],
   },
-].map((f) => ({
-  ...f,
-  segs: buildFingerSegments(f.origin, f.splayDeg, f.curlsDeg, f.lengths, f.radii),
-}));
+];
 
-const THUMB = (() => {
-  const origin = [3.5, 13.0, 12.0];
-  const radii = [4.6, 3.6, 2.6];
-  const lengths = [14.0, 11.0];
-  return {
-    origin,
-    segs: buildThumbSegments(origin, 32, 22, [10, 26], lengths, radii),
+function resolveFingerOverride(ovr, idx, name, fallback) {
+  if (ovr == null) return fallback;
+  if (Array.isArray(ovr)) return ovr[idx] ?? fallback;
+  if (typeof ovr === "object") return ovr[name] ?? fallback;
+  return fallback;
+}
+
+function makeHandRig(overrides = {}) {
+  const {
+    fingerSplay,
+    fingerCurls,
+    thumbYaw = 32,
+    thumbPitch = 22,
+    thumbCurls = [10, 26],
+  } = overrides;
+
+  const fingers = CANONICAL_FINGER_SPECS.map((spec, idx) => {
+    const splayDeg = resolveFingerOverride(fingerSplay, idx, spec.name, spec.splayDeg);
+    const curlsDeg = resolveFingerOverride(fingerCurls, idx, spec.name, spec.curlsDeg);
+    return {
+      name: spec.name,
+      origin: spec.origin,
+      splayDeg,
+      curlsDeg,
+      lengths: spec.lengths,
+      radii: spec.radii,
+      segs: buildFingerSegments(spec.origin, splayDeg, curlsDeg, spec.lengths, spec.radii),
+    };
+  });
+
+  const thumbOrigin = [3.2, 13.0, 11.5];
+  const thumbLengths = [14.0, 11.0];
+  const thumbRadii = [4.5, 3.5, 2.5];
+  const thumb = {
+    origin: thumbOrigin,
+    yawDeg: thumbYaw,
+    pitchDeg: thumbPitch,
+    curlsDeg: thumbCurls,
+    lengths: thumbLengths,
+    radii: thumbRadii,
+    segs: buildThumbSegments(thumbOrigin, thumbYaw, thumbPitch, thumbCurls, thumbLengths, thumbRadii),
   };
-})();
 
-function sdCanonicalPalm(lx, ly, lz) {
+  return { fingers, thumb };
+}
+
+const CANONICAL_RIG = makeHandRig();
+
+function sdCanonicalPalm(lx, ly, lz, detailOut = null) {
   // Contiguous sculpted palm slab from z = 0..36:
-  // Width ~20 at wrist, widening smoothly to ~31 at knuckles; ~27 wide at z=18
+  // Width ~20 at wrist, widening smoothly to ~31 at knuckles; >=26 wide at z=18
   const t = clamp(lz / 36.0, 0, 1);
   const hw = mix(10.2, 15.8, Math.pow(t, 0.72));
   const ht = 4.9 + 0.35 * Math.sin(Math.PI * t);
@@ -224,10 +261,10 @@ function sdCanonicalPalm(lx, ly, lz) {
   const zTop =
     35.8 -
     1.8 * smoothstep(3.5, 13.5, ly) -
-    5.4 * smoothstep(-2.0, -13.5, ly);
+    5.4 * smoothstep(2.5, -13.5, ly);
   const dSlab = smax(dXY, lz - zTop, 2.2);
 
-  // Thenar mound (+X/+Y/low-Z thumb muscle pad, thickening pad to ~12-13)
+  // Thenar mound (+X/+Y/low-Z thumb muscle pad)
   const dThenar = sdEllipsoid(lx, ly, lz, 3.3, 8.2, 12.5, 3.6, 5.8, 10.5);
   let d = smin(dSlab, dThenar, 2.8);
 
@@ -235,70 +272,106 @@ function sdCanonicalPalm(lx, ly, lz) {
   const dHypo = sdRoundCone(lx, ly, lz, 1.3, -9.8, 4.0, 1.6, -11.8, 25.0, 3.3, 3.6);
   d = smin(d, dHypo, 2.4);
 
-  // Dorsal tendons (4 subtle extensor ridges along back -X) + knuckle bumps
+  // Dorsal tendons (4 subtle extensor ridges along back -X) + MCP knuckle bumps
   let dTendons = 1e6;
-  for (let i = 0; i < FINGERS.length; i++) {
-    const f = FINGERS[i];
-    const [mx, my, mz] = f.origin;
+  for (let i = 0; i < CANONICAL_FINGER_SPECS.length; i++) {
+    const f = CANONICAL_FINGER_SPECS[i];
+    const [, my, mz] = f.origin;
     const wyStart = my * 0.48;
     const tend = sdRoundCone(
-      lx,
-      ly,
-      lz,
-      -4.1,
-      wyStart,
-      2.5,
-      -3.8,
-      my,
-      mz - 1.5,
-      1.35,
-      1.65
+      lx, ly, lz,
+      -4.1, wyStart, 2.5,
+      -3.8, my, mz - 1.5,
+      1.35, 1.65
     );
     const knuckleBump = sdSphere(lx, ly, lz, -2.0, my, mz - 0.8, f.radii[0] * 0.92);
     dTendons = Math.min(dTendons, tend, knuckleBump);
   }
   d = smin(d, dTendons, 1.8);
 
-  // Concave palm hollow (+X face, z=14..28, y=-6..6) carving ~2.5-3.5 inward while keeping >=8 thick
-  const dHollow = sdEllipsoid(lx, ly, lz, 6.4, 0.2, 20.5, 4.4, 7.2, 8.2);
+  // Concave palm hollow (+X face, z=14..28, y=-6..6) calibrated so min thickness at center >= 8.2
+  const dHollow = sdEllipsoid(lx, ly, lz, 7.3, 0.2, 20.5, 4.2, 7.2, 8.2);
   d = smax(d, -dHollow, 2.0);
+
+  if (detailOut) {
+    const hollowProx =
+      lx > 1.0 && lz > 11.0 && lz < 30.0
+        ? smoothstep(2.4, 0.0, Math.abs(dHollow))
+        : 0;
+    const tendonProx =
+      smoothstep(1.5, 0.0, Math.abs(dTendons)) * smoothstep(-2.0, -4.5, lx);
+    detailOut.creviceShadow = hollowProx * 0.95;
+    detailOut.ridgeHighlight = tendonProx * 0.85;
+  }
 
   return d;
 }
 
-function evalCanonicalHand(lx, ly, lz, detailOut = null) {
-  // Fast early Z/XY reject for grid evaluation outside local envelope
-  if (lz < -2.0 || lz > 72.0 || Math.abs(ly) > 34.0 || lx < -12.0 || lx > 38.0) {
-    return 10.0;
+function evalCanonicalHand(lx, ly, lz, rig = CANONICAL_RIG, detailOut = null) {
+  // Widened early-reject envelope so 12-block AO probes never hit a discontinuous 10.0 cliff
+  if (lz < -16.0 || lz > 88.0 || Math.abs(ly) > 48.0 || lx < -26.0 || lx > 52.0) {
+    if (detailOut) {
+      detailOut.creviceShadow = 0;
+      detailOut.ridgeHighlight = 0;
+      detailOut.isWristRim = 0;
+      detailOut.isWristRecess = 0;
+      detailOut.isWristCut = 0;
+      detailOut.isFingertip = 0;
+      detailOut.isInner = lx > 1.5 ? 1 : 0;
+    }
+    const bx = lx < -6.0 ? -6.0 - lx : lx > 40.0 ? lx - 40.0 : 0.0;
+    const by = Math.abs(ly) > 26.0 ? Math.abs(ly) - 26.0 : 0.0;
+    const bz = lz < 0.0 ? -lz : lz > 72.0 ? lz - 72.0 : 0.0;
+    return Math.max(12.0, Math.hypot(bx, by, bz));
   }
 
-  const dPalm = sdCanonicalPalm(lx, ly, lz);
+  const activeRig = rig && rig.fingers ? rig : CANONICAL_RIG;
+  const dPalm = sdCanonicalPalm(lx, ly, lz, detailOut);
 
-  // Fingers + joint spheres (webbing fused cleanly into MCP ridge with smin k=2.0)
+  // Isolated per-finger accumulation (zero cross-finger webbing bloat) combined via Math.min
   let dFingers = 1e6;
-  let creaseHint = 0;
-  for (let fi = 0; fi < FINGERS.length; fi++) {
-    const f = FINGERS[fi];
+  let bestFingerD = 1e6;
+  let secondFingerD = 1e6;
+  let innerCreaseHint = 0;
+  let dorsalKnuckleHint = 0;
+  let minTipD = 1e6;
+
+  for (let fi = 0; fi < activeRig.fingers.length; fi++) {
+    const f = activeRig.fingers[fi];
+    let dFinger = 1e6;
     for (let si = 0; si < f.segs.length; si++) {
       const s = f.segs[si];
       const segD = sdRoundCone(
-        lx,
-        ly,
-        lz,
-        s.a[0],
-        s.a[1],
-        s.a[2],
-        s.b[0],
-        s.b[1],
-        s.b[2],
-        s.r1,
-        s.r2
+        lx, ly, lz,
+        s.a[0], s.a[1], s.a[2],
+        s.b[0], s.b[1], s.b[2],
+        s.r1, s.r2
       );
-      dFingers = Math.min(dFingers, segD);
+      dFinger = Math.min(dFinger, segD);
       if (si === 1 || si === 2) {
         const jD = sdSphere(lx, ly, lz, s.a[0], s.a[1], s.a[2], s.r1 + 0.35);
-        dFingers = smin(dFingers, jD, 0.8);
-        if (jD < 1.2) creaseHint = Math.max(creaseHint, 1 - clamp(jD / 1.2, 0, 1));
+        dFinger = smin(dFinger, jD, 0.8);
+        if (detailOut && jD < 1.2) {
+          const jointProx = 1 - clamp(jD / 1.2, 0, 1);
+          if (lx > s.a[0] + 0.4) {
+            innerCreaseHint = Math.max(innerCreaseHint, jointProx);
+          } else if (lx < s.a[0] - 0.3) {
+            dorsalKnuckleHint = Math.max(dorsalKnuckleHint, jointProx);
+          }
+        }
+      }
+      if (detailOut && si === f.segs.length - 1) {
+        const tipD = Math.hypot(lx - s.b[0], ly - s.b[1], lz - s.b[2]) - s.r2;
+        if (tipD < minTipD) minTipD = tipD;
+      }
+    }
+    dFingers = Math.min(dFingers, dFinger);
+    if (detailOut) {
+      if (dFinger < bestFingerD) {
+        secondFingerD = bestFingerD;
+        bestFingerD = dFinger;
+      } else if (dFinger < secondFingerD) {
+        secondFingerD = dFinger;
       }
     }
   }
@@ -307,43 +380,87 @@ function evalCanonicalHand(lx, ly, lz, detailOut = null) {
 
   // Thumb fused smoothly into Thenar mound (k = 3.0)
   let dThumb = 1e6;
-  for (let si = 0; si < THUMB.segs.length; si++) {
-    const s = THUMB.segs[si];
+  for (let si = 0; si < activeRig.thumb.segs.length; si++) {
+    const s = activeRig.thumb.segs[si];
     const segD = sdRoundCone(
-      lx,
-      ly,
-      lz,
-      s.a[0],
-      s.a[1],
-      s.a[2],
-      s.b[0],
-      s.b[1],
-      s.b[2],
-      s.r1,
-      s.r2
+      lx, ly, lz,
+      s.a[0], s.a[1], s.a[2],
+      s.b[0], s.b[1], s.b[2],
+      s.r1, s.r2
     );
     dThumb = Math.min(dThumb, segD);
     if (si === 1) {
-      dThumb = smin(dThumb, sdSphere(lx, ly, lz, s.a[0], s.a[1], s.a[2], s.r1 + 0.35), 0.9);
+      const tjD = sdSphere(lx, ly, lz, s.a[0], s.a[1], s.a[2], s.r1 + 0.35);
+      dThumb = smin(dThumb, tjD, 0.9);
+      if (detailOut) {
+        const tipD = Math.hypot(lx - s.b[0], ly - s.b[1], lz - s.b[2]) - s.r2;
+        if (tipD < minTipD) minTipD = tipD;
+      }
     }
   }
   d = smin(d, dThumb, 3.0);
 
-  // Flat wrist cut at z = 0 with 1-block bevel chamfer + recessed inner plate
-  if (lz < 3.0) {
-    // Chamfer narrows slightly right on the z=0..1 rim
-    const rimChamfer = lz < 1.2 ? (1.2 - lz) * 0.75 : 0;
+  // Flat wrist cut at z = 0 with outer 1-block bevel chamfer + true 1-block recessed inner plate
+  let wristRimMask = 0;
+  let wristRecessMask = 0;
+  if (lz < 8.0) {
+    const rimChamfer = lz < 1.2 ? clamp(1.2 - lz, 0, 1.5) * 0.75 : 0;
     d += rimChamfer;
     d = Math.max(d, -lz);
+
+    const rRecess = 1.6;
+    const qrx = Math.abs(lx) - (2.8 - rRecess);
+    const qry = Math.abs(ly - 0.2) - (7.4 - rRecess);
+    const dCoreXY =
+      Math.hypot(Math.max(qrx, 0), Math.max(qry, 0)) +
+      Math.min(Math.max(qrx, qry), 0) -
+      rRecess;
+    const dRecess = smax(dCoreXY, lz - 1.05, 0.25);
+    d = smax(d, -dRecess, 0.25);
+
+    if (detailOut && lz > -0.6 && lz < 2.2) {
+      wristRimMask = smoothstep(1.6, 0.4, lz) * smoothstep(-0.3, 0.6, dCoreXY);
+      wristRecessMask = smoothstep(1.8, 0.6, lz) * smoothstep(0.3, -0.5, dCoreXY);
+    }
   }
 
   if (detailOut) {
-    // Crevice / palm hollow / tendon groove hints for recessed violet accent placement
-    const dHollowProx = Math.abs(sdEllipsoid(lx, ly, lz, 6.4, 0.2, 20.5, 4.4, 7.2, 8.2));
-    const palmCrease =
-      lx > 1.2 && lz > 12 && lz < 32 && dHollowProx < 2.2 ? 1.0 : 0.0;
-    const wristChannel = lz >= 0 && lz < 2.4 && d < -0.6 ? 1.0 : 0.0;
-    detailOut.violetMask = Math.max(palmCrease * 0.9, wristChannel * 0.85, creaseHint * 0.65);
+    const webbingProx =
+      lz > 28.0 && lz < 44.0 && bestFingerD < 1.8 && secondFingerD < 2.4
+        ? smoothstep(2.0, 0.0, Math.abs(bestFingerD - secondFingerD)) *
+          smoothstep(2.2, 0.2, bestFingerD)
+        : 0;
+    const palmFingerCrease =
+      lx > 0.5 && lz > 30.0 && lz < 38.0 && dPalm < 1.5 && bestFingerD < 1.5
+        ? 0.55
+        : 0;
+    const tipMask = smoothstep(4.2, 0.6, minTipD);
+
+    detailOut.creviceShadow = clamp(
+      Math.max(
+        detailOut.creviceShadow,
+        webbingProx * 0.85,
+        palmFingerCrease,
+        innerCreaseHint * 0.8,
+        wristRecessMask * 0.9
+      ),
+      0,
+      1
+    );
+    detailOut.ridgeHighlight = clamp(
+      Math.max(
+        detailOut.ridgeHighlight,
+        dorsalKnuckleHint * 0.85,
+        tipMask * 0.85,
+        wristRimMask * 0.9
+      ),
+      0,
+      1
+    );
+    detailOut.isWristRim = wristRimMask;
+    detailOut.isWristRecess = wristRecessMask;
+    detailOut.isWristCut = clamp(Math.max(wristRimMask, wristRecessMask), 0, 1);
+    detailOut.isFingertip = tipMask;
     detailOut.isInner = lx > 1.5 ? 1 : 0;
   }
 
@@ -351,10 +468,6 @@ function evalCanonicalHand(lx, ly, lz, detailOut = null) {
 }
 
 // ---------------- STAGE 2: Rigid World Transform & Pose Placement ----------------
-function norm3(v) {
-  const l = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / l, v[1] / l, v[2] / l];
-}
 
 function makeHandFrame({ origin, mirrorY, mirrorX, pitchDeg, yawDeg, rollDeg }) {
   // Base orthogonal basis before mirror: canonical +X, +Y, +Z
@@ -398,14 +511,14 @@ function makeHandFrame({ origin, mirrorY, mirrorX, pitchDeg, yawDeg, rollDeg }) 
   return { origin, ex, ey, ez };
 }
 
-function evalFrame(frame, wx, wy, wz, detailOut = null) {
+function evalFrame(frame, wx, wy, wz, detailOut = null, rig = CANONICAL_RIG) {
   const dx = wx - frame.origin[0];
   const dy = wy - frame.origin[1];
   const dz = wz - frame.origin[2];
   const lx = dx * frame.ex[0] + dy * frame.ex[1] + dz * frame.ex[2];
   const ly = dx * frame.ey[0] + dy * frame.ey[1] + dz * frame.ey[2];
   const lz = dx * frame.ez[0] + dy * frame.ez[1] + dz * frame.ez[2];
-  return evalCanonicalHand(lx, ly, lz, detailOut);
+  return evalCanonicalHand(lx, ly, lz, rig, detailOut);
 }
 
 // Asymmetric sculptural hand frames hugging R=34 meteor around [0,0,0]
@@ -452,10 +565,11 @@ if (typeof globalThis !== "undefined") {
     CZ,
     R_METEOR,
     R_SAFE,
-    FINGERS,
-    THUMB,
+    FINGERS: CANONICAL_RIG.fingers,
+    THUMB: CANONICAL_RIG.thumb,
     LEFT_FRAME,
     RIGHT_FRAME,
+    makeHandRig,
     evalCanonicalHand,
     evalFrame,
     evalWorld,
