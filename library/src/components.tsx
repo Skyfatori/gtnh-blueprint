@@ -3,7 +3,7 @@
 // ones, so a <Fill> followed by <Air> carves a hole, and a <Window> placed
 // after a wall replaces the wall blocks it covers.
 import { BlockIcon, usePlace, usePlacePart, usePlaceShape, useReportProblem } from "./Structure";
-import { gradientBlocks, type GradientPool } from "./gradient";
+import { gradientBlocks, type GradientMetric, type GradientMode, type GradientPool, type GradientSpacing } from "./gradient";
 // @ts-ignore - plain JS shared with the Node tools
 import { gradientSlot } from "./core/gradient.js";
 import { lookup } from "./catalog";
@@ -361,12 +361,15 @@ export function ArchShape({ shape, block, at, to = at, facing, upsideDown, secon
   return null;
 }
 
-export type GradientMode = "bands" | "dither" | "noise" | "map";
+export type { GradientMode };
+export type GradientAxis = "x" | "y" | "z" | "radial";
+export type RadialAxes = "xyz" | "xz" | "xy" | "yz";
+export type ShapePredicate = (x: number, y: number, z: number, nx: number, ny: number, nz: number) => boolean;
 
 export interface GradientProps {
   /**
-   * Waypoint blocks, in order from the low end of `axis` (bottom, west or
-   * north) to the high end, e.g. ["minecraft:stonebrick@0", "chisel:marble@0"].
+   * Waypoint blocks, in order from the low end of `axis` (bottom, west,
+   * north, or radial centre) to the high end, e.g. ["minecraft:stonebrick@0", "chisel:marble@0"].
    * The steps between are filled with the blocks nearest in colour.
    */
   blocks: BlockRef[];
@@ -374,9 +377,15 @@ export interface GradientProps {
   from: Vec3;
   /** Opposite corner, inclusive. */
   to: Vec3;
-  /** Direction the colour changes along: "y" (default; bottom to top), "x" (west to east) or "z" (north to south). */
-  axis?: "x" | "y" | "z";
-  /** Blocks in the strip (waypoints included). Default: one per block along the axis. */
+  /** Direction the colour changes along: "y" (default), "x", "z", or "radial". */
+  axis?: GradientAxis;
+  /** Origin for axis="radial". Defaults to the midpoint of [from..to]. */
+  center?: Vec3;
+  /** Axes included in radial distance: "xyz" (spherical, default), "xz" (cylindrical), "xy", or "yz". */
+  radialAxes?: RadialAxes;
+  /** Optional 3D shape predicate; receives world (x, y, z) and normalized (-1..1) (nx, ny, nz). */
+  shape?: ShapePredicate;
+  /** Blocks in the strip (waypoints included). Default: spans the occupied range along axis. */
   steps?: number;
   /**
    * "bands" (default): even bands. "dither": bands with scattered edges.
@@ -398,7 +407,21 @@ export interface GradientProps {
   unique?: boolean;
   /** Let the steps use busy, speckled or checkered textures too. Default false. */
   busy?: boolean;
-  /** Only the box's shell, like <Hollow>. */
+  /** Colour difference metric: "ciede2000" (default) or "cie76". */
+  metric?: GradientMetric;
+  /** Texture uniformity penalty weight on contrast*100 (default 0.30). */
+  uniformity?: number;
+  /** Waypoint spacing: "even" (default) or "distance" (weighted by perceptual jump). */
+  spacing?: GradientSpacing;
+  /** Block references to exclude from in-between steps. */
+  exclude?: BlockRef[];
+  /** Block references to softly avoid during in-between selection. */
+  avoid?: BlockRef[];
+  /** Allowlist of mod IDs (case-insensitive). */
+  mods?: string[];
+  /** Denylist of mod IDs (case-insensitive). */
+  excludeMods?: string[];
+  /** Only the box's or shape's outer shell, like <Hollow>. */
   hollow?: boolean;
   /** With hollow: leave the floor layer out. */
   noFloor?: boolean;
@@ -407,33 +430,101 @@ export interface GradientProps {
 }
 
 /**
- * A box (or hollow shell) filled with a colour gradient between waypoint
- * blocks: walls that fade from dark stone at the base to pale marble at the
- * top, a floor that blends grass into gravel, a noisy weathered facade. The
- * same props always give the same blocks.
+ * A box, hollow shell, radial field, or custom 3D shape filled with a colour
+ * gradient between waypoint blocks. The same props always give the same blocks.
  */
-export function Gradient({ blocks, from, to, axis = "y", steps, mode = "bands", randomness = 0.5, scale = 4, octaves = 2, seed = 1,
-  pool, unique = true, busy, hollow, noFloor, noCeiling }: GradientProps) {
+export function Gradient({
+  blocks, from, to, axis = "y", center, radialAxes = "xyz", shape, steps,
+  mode = "bands", randomness = 0.5, scale = 4, octaves = 2, seed = 1,
+  pool, unique = true, busy, metric, uniformity, spacing, exclude, avoid, mods, excludeMods,
+  hollow, noFloor, noCeiling,
+}: GradientProps) {
   const place = usePlace();
   const report = useReportProblem();
-  const lo = [0, 1, 2].map(i => Math.min(from[i], to[i])), hi = [0, 1, 2].map(i => Math.max(from[i], to[i]));
-  const ax = { x: 0, y: 1, z: 2 }[axis];
-  const len = hi[ax] - lo[ax] + 1;
-  const { strip, problems } = gradientBlocks(blocks, Math.max(2, steps ?? len), { pool, unique, busy });
-  problems.forEach(report);
-  if (!strip.length) return null;
+  const lo: Vec3 = [Math.min(from[0], to[0]), Math.min(from[1], to[1]), Math.min(from[2], to[2])];
+  const hi: Vec3 = [Math.max(from[0], to[0]), Math.max(from[1], to[1]), Math.max(from[2], to[2])];
+  const span: Vec3 = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
+  const [cx, cy, cz] = center ?? [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  const useX = radialAxes.includes("x"), useY = radialAxes.includes("y"), useZ = radialAxes.includes("z");
+  const ax = axis === "radial" ? -1 : { x: 0, y: 1, z: 2 }[axis];
+
+  const norm = (x: number, y: number, z: number): [number, number, number] => [
+    span[0] <= 1 ? 0 : ((x - lo[0]) / (span[0] - 1)) * 2 - 1,
+    span[1] <= 1 ? 0 : ((y - lo[1]) / (span[1] - 1)) * 2 - 1,
+    span[2] <= 1 ? 0 : ((z - lo[2]) / (span[2] - 1)) * 2 - 1,
+  ];
+  const inShape = (x: number, y: number, z: number) => {
+    if (x < lo[0] || x > hi[0] || y < lo[1] || y > hi[1] || z < lo[2] || z > hi[2]) return false;
+    if (!shape) return true;
+    const [nx, ny, nz] = norm(x, y, z);
+    return !!shape(x, y, z, nx, ny, nz);
+  };
+  const metricVal = (p: Vec3) =>
+    axis === "radial"
+      ? Math.hypot(useX ? p[0] - cx : 0, useY ? p[1] - cy : 0, useZ ? p[2] - cz : 0)
+      : p[ax];
+
+  const stripOpts = { pool, unique, busy, metric, uniformity, spacing, exclude, avoid, mods, excludeMods };
   for (const ref of blocks) {
     const b = lookup(ref);
     if (b && b.shape !== "cube") report(`Gradient: ${ref} is a ${b.shape}; gradients are made of full blocks`);
   }
+
+  // Fast path: axis-aligned box without shape mask keeps exact original [0..len) sampling.
+  if (!shape && axis !== "radial") {
+    const len = span[ax];
+    const { strip, problems } = gradientBlocks(blocks, Math.max(2, steps ?? len), stripOpts);
+    problems.forEach(report);
+    if (!strip.length) return null;
+    for (const p of range(from, to)) {
+      if (hollow) {
+        const wall = p[0] === lo[0] || p[0] === hi[0] || p[2] === lo[2] || p[2] === hi[2];
+        const floor = p[1] === lo[1] && !noFloor, ceil = p[1] === hi[1] && !noCeiling;
+        if (!(wall || floor || ceil)) continue;
+      }
+      const t = (p[ax] - lo[ax] + 0.5) / len;
+      place(p, strip[gradientSlot(t, p[0], p[1], p[2], strip.length, { mode, randomness, scale, octaves, seed })]);
+    }
+    return null;
+  }
+
+  // Shape-masked or radial field: collect occupied voxels & measure actual extent along axis.
+  const voxels: { p: Vec3; val: number }[] = [];
+  let minV = Infinity, maxV = -Infinity;
   for (const p of range(from, to)) {
-    if (hollow) {
-      const wall = p[0] === lo[0] || p[0] === hi[0] || p[2] === lo[2] || p[2] === hi[2];
-      const floor = p[1] === lo[1] && !noFloor, ceil = p[1] === hi[1] && !noCeiling;
+    const [x, y, z] = p;
+    if (shape) {
+      if (!inShape(x, y, z)) continue;
+      if (hollow) {
+        const sideExposed = !inShape(x - 1, y, z) || !inShape(x + 1, y, z) || !inShape(x, y, z - 1) || !inShape(x, y, z + 1);
+        const floorExposed = !inShape(x, y - 1, z) && !(noFloor && y === lo[1]);
+        const ceilExposed = !inShape(x, y + 1, z) && !(noCeiling && y === hi[1]);
+        if (!(sideExposed || floorExposed || ceilExposed)) continue;
+      }
+    } else if (hollow) {
+      const wall = x === lo[0] || x === hi[0] || z === lo[2] || z === hi[2];
+      const floor = y === lo[1] && !noFloor, ceil = y === hi[1] && !noCeiling;
       if (!(wall || floor || ceil)) continue;
     }
-    const t = (p[ax] - lo[ax] + 0.5) / len;
-    place(p, strip[gradientSlot(t, p[0], p[1], p[2], strip.length, { mode, randomness, scale, octaves, seed })]);
+    const val = metricVal(p);
+    if (val < minV) minV = val;
+    if (val > maxV) maxV = val;
+    voxels.push({ p, val });
+  }
+  if (!voxels.length) return null;
+
+  const autoLen = Math.max(2, Math.round(maxV - minV) + 1);
+  const { strip, problems } = gradientBlocks(blocks, Math.max(2, steps ?? autoLen), stripOpts);
+  problems.forEach(report);
+  if (!strip.length) return null;
+
+  const slotOpts = { mode, randomness, scale, octaves, seed };
+  const rangeSpan = maxV - minV;
+  for (const { p, val } of voxels) {
+    const t = axis === "radial"
+      ? (rangeSpan <= 0 ? 0 : (val - minV) / rangeSpan)
+      : (val - minV + 0.5) / (rangeSpan + 1);
+    place(p, strip[gradientSlot(t, p[0], p[1], p[2], strip.length, slotOpts)]);
   }
   return null;
 }
@@ -448,6 +539,13 @@ export interface GradientStripProps {
   unique?: boolean;
   /** Allow busy, speckled or checkered textures. Default false. */
   busy?: boolean;
+  metric?: GradientMetric;
+  uniformity?: number;
+  spacing?: GradientSpacing;
+  exclude?: BlockRef[];
+  avoid?: BlockRef[];
+  mods?: string[];
+  excludeMods?: string[];
 }
 
 /**
@@ -455,8 +553,12 @@ export interface GradientStripProps {
  * for these waypoints and steps), with names and references. Works on its
  * own, outside a <Structure>.
  */
-export function GradientStrip({ blocks, steps = 9, pool, unique = true, busy }: GradientStripProps) {
-  const { strip, problems } = gradientBlocks(blocks, steps, { pool, unique, busy });
+export function GradientStrip({
+  blocks, steps = 9, pool, unique = true, busy, metric, uniformity, spacing, exclude, avoid, mods, excludeMods,
+}: GradientStripProps) {
+  const { strip, problems } = gradientBlocks(blocks, steps, {
+    pool, unique, busy, metric, uniformity, spacing, exclude, avoid, mods, excludeMods,
+  });
   const waypoints = new Set(blocks.map(b => b.trim()));
   return (
     <div style={{ fontFamily: "ui-sans-serif, system-ui, sans-serif", background: "#15171c", color: "#e6e8eb", padding: 14, borderRadius: 10 }}>

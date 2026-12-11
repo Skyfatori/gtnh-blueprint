@@ -1,0 +1,166 @@
+========================================================================
+GTNH COSMIC HANDS METEOR DECORATION — BUILD GUIDE & THOUGHT PROCESS
+========================================================================
+
+Building a pair of ~75-85 block slender voxel hands around a radius-34
+meteor works best when you treat it as an anchored 3D geometry problem
+first and a block-texturing problem second. Trying to freehand organic
+anatomy at this scale usually ends up with bulky fingers or mismatched
+palms.
+
+------------------------------------------------------------------------
+1. COORDINATE SYSTEM & SAFETY ENVELOPE
+------------------------------------------------------------------------
+Lock everything to the meteor's center at (0, 0, 0) before placing a
+single block.
+
+* Meteor Sphere:
+  Radius R_m = 34 (69 blocks across).
+
+* Levitation Gap (Keep-Out Zone):
+  Define an invisible inner shell at R_safe = 40 to 42. No part of the
+  palms or fingertips should cross inside this radius. That 6-8 block
+  buffer keeps the meteor from clipping the build and sells the
+  telekinetic hover.
+
+* Palm Centers:
+  Place the inner center of the left palm near (-43, 0, -4) and the
+  right palm near (+43, 0, -4), facing inward along the X-axis toward
+  (0, 0, 0). Setting them slightly back on the Z-axis lets the fingers
+  reach forward around the front hemisphere so they frame the sphere
+  from a front view.
+
+* Wrist Cut Planes:
+  Terminate each hand roughly 28-32 blocks behind its palm center,
+  angled slightly outward and back (around 20-30 degrees off the
+  X-axis) so the hands feel like they are reaching in from a massive
+  figure behind the meteor.
+
+------------------------------------------------------------------------
+2. DECONSTRUCTING THE "SLENDER" HAND INTO PRIMITIVES
+------------------------------------------------------------------------
+The difference between a bulky "cartoon glove" and the slender statue
+look comes down to keeping the palm thin and tapering every finger
+segment. Break one hand into 4 primitive groups:
+
+[A] WRIST CUT
+  - Target Scale: ~20-22 tall x 11-13 thick
+  - Primitive: Elliptical cylinder clipped by a flat plane
+  - Key Detail: Add a 1-2 block chamfer around the outer rim; recess
+    the flat face by 1 block.
+
+[B] PALM CORE
+  - Target Scale: ~32-36 long x 28-30 wide x 7-9 thick
+  - Primitive: Flattened, slightly arched box/ellipsoid
+  - Key Detail: Carve a 3-4 block concave dish into the inner palm
+    center.
+
+[C] MUSCLE PADS
+  - Target Scale: Thumb mound ~10-12 thick; Pinky ridge ~8-9 thick
+  - Primitive: Two asymmetric teardrops/ellipsoids
+  - Key Detail: The thumb mound (thenar pad) must bulge further inward
+    toward the meteor than the pinky edge (hypothenar pad).
+
+[D] 5 FINGERS
+  - Target Scale: 3 segments each (total middle finger ~38-42 long)
+  - Primitive: Chained tapered capsules + knuckle spheres
+  - Key Detail: Base width ~6-7 blocks tapering to ~4 blocks at the
+    tip; pinky ~5 tapering to ~3.
+
+FINGER SEGMENT RATIOS & CURL:
+* Length Ratio: Roughly 1.0 : 0.65 : 0.50 from knuckle to tip
+  (proximal : intermediate : distal).
+* Knuckle Arch: Do not line up the 4 knuckles in a straight line. Push
+  the middle knuckle furthest forward, pull the index and ring knuckles
+  back by 2-3 blocks, and pull the pinky knuckle back by 6-7 blocks.
+* Joint Readability: Place a slightly wider sphere (+0.5 to +1 block
+  radius) at each knuckle joint, and slim the shaft slightly between
+  joints. Without that subtle pinch-and-swell, voxel fingers read as
+  bent pipes.
+* The Hover Flick: Curve the first two joints inward to follow the
+  meteor's R = 42 arc, then ease off the inward bend by ~5-10 degrees
+  on the final tip segment. That slight straightening makes the fingers
+  look like they are floating around the sphere rather than gripping it.
+
+------------------------------------------------------------------------
+3. REPLICATING THE ASYMMETRIC POSE
+------------------------------------------------------------------------
+To match the framing cage pose rather than a stiff mirror image:
+
+1. Build One Canonical Hand First in local space (palm facing +X,
+   fingers pointing +Z, thumb pointing +Y or -Y).
+
+2. Transform the Left Hand (-X side):
+   - Roll it slightly forward/clockwise (viewed from wrist to
+     fingertips) by ~15-25 degrees.
+   - Drop the thumb downward and forward to anchor the lower-left arc
+     of the meteor.
+   - Splay the index, middle, and ring fingers wide (15-22 degrees
+     angular spread between adjacent fingers) so they sweep across the
+     upper-left and front face.
+
+3. Transform the Right Hand (+X side):
+   - Mirror the geometry, then counter-roll it slightly so it sits more
+     upright than the left hand.
+   - Angle the thumb forward along the lower-right rim, and fan the
+     four fingers vertically along the right-front edge, curving inward
+     toward the left hand's fingertips with a clean 10-15 block gap
+     across the center.
+
+4. Check the Drop Column:
+   - Verify from a top-down (XZ) view that no fingertip crosses the
+     central column directly above the meteor's spawn shaft.
+
+------------------------------------------------------------------------
+4. THREE WAYS TO ACTUALLY BUILD IT
+------------------------------------------------------------------------
+
+METHOD A: PROCEDURAL SDF (Best for Exact Clearance & Iteration)
+Model the hand as a Signed Distance Field (SDF) and voxelize the grid
+where d(x, y, z) <= 0:
+1. Define each finger phalanx as a tapered capsule (sdRoundCone)
+   between joint coordinates A and B with radii r1, r2.
+2. Define the palm, thumb mound, and pinky ridge as rotated ellipsoids.
+3. Combine them using a polynomial smooth minimum (smin) with a blend
+   factor k = 2.5 to 4.0 blocks. This automatically creates organic
+   webbing between the fingers and smooth transitions into the palm.
+4. Subtract a shallow sphere/ellipsoid from the inner palm using
+   smax(-palm_hollow, hand) to carve the concave cup, and add 4 thin
+   dorsal capsules on the back of the hand for tendons.
+5. Clip the wrist cleanly with a half-space plane:
+   d_final(p) = max(d_hand(p), dot(p - p_wrist, n_wrist))
+6. Export only the surface shell (voxels where d <= 0 and at least one
+   6-neighbor has d > 0) to a schematic so the interior stays hollow
+   for your own setup.
+
+METHOD B: RIGGED 3D MESH -> VOXELIZER -> SCHEMATICA (Fastest Organic)
+1. Import a free, rigged human hand model (.fbx/.obj) into Blender
+   alongside a reference sphere of diameter 69 units.
+2. Pose the left and right hands directly around the sphere until the
+   camera view matches your reference pose.
+3. Apply a Boolean Difference cube at each wrist to slice the forearms
+   off into clean flat planes, then add a small Bevel modifier to the
+   cut rim.
+4. Scale the scene so the sphere is exactly 69 units wide, export the
+   hands as .obj, and run them through a voxelizer (BinVox,
+   Cubical.xyz, or ObjToSchematic) into a .schematic file for
+   GTNH 1.7.10.
+
+METHOD C: IN-GAME WIREFRAME & LOFTING (WorldEdit / VoxelSniper)
+1. Generate a temporary hollow glass sphere of radius 34 at (0, 0, 0)
+   and a wireframe ring at radius 42.
+2. Plot the wrist oval and 15 knuckle/tip nodes per hand using bright
+   wool blocks (different colors for each finger).
+3. Connect the nodes with tapered brush strokes (/brush sphere or
+   VoxelSniper ball/melt brushes), starting at radius 3-4 at the
+   knuckles and stepping down to radius 2 at the tips.
+4. Build the palm slab between the wrist oval and knuckle arch, then
+   carve the inner palm hollow with an air brush and run a
+   /brush smooth pass over the joints.
+5. Slice the wrist flat using a rotated selection or manual plane cut.
+
+------------------------------------------------------------------------
+5. GTNH 1.7.10 PALETTE & BAKED SHADING
+------------------------------------------------------------------------
+black/dark gray gradiant consist of cobbled stones/other various block. use the skill/gradient skill implemented. look into dark gradiant.png as a reference. you can make some highlight as your wish.
+========================================================================

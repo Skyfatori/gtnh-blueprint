@@ -12,11 +12,11 @@ const globalReact = {
     build.onResolve({ filter: /^react\/jsx-runtime$/ }, () => ({ path: "react-jsx-runtime", namespace: "react-global" }));
     build.onLoad({ filter: /.*/, namespace: "react-global" }, (args) => ({
       contents: `module.exports = ${args.path === "react-jsx-runtime"
-        ? `(() => { const R = (typeof window !== "undefined" && window.React) || require("./noop-shim.js"); ` +
-          `function jsx(type, props, key) { const c = []; if (props.children !== undefined) c.push(props.children); ` +
-          `return { $$typeof: Symbol.for("react.element"), type, key: key === undefined ? null : "" + key, ref: props.ref || null, props: { ...props, children: c.length <= 1 ? c[0] : c }, _owner: null }; } ` +
+        ? `(() => { const R = (typeof window !== "undefined" && window.React) || { Fragment: Symbol.for("react.fragment") }; ` +
+          `function jsx(type, props, key) { const c = []; if (props && props.children !== undefined) c.push(props.children); ` +
+          `return { $$typeof: Symbol.for("react.element"), type, key: key === undefined ? null : "" + key, ref: (props && props.ref) || null, props: { ...(props || {}), children: c.length <= 1 ? c[0] : c }, _owner: null }; } ` +
           `return { jsx, jsxs: jsx, Fragment: R.Fragment }; })()`
-        : args.path === "react" ? "window.React" : "window.ReactDOM"};`,
+        : args.path === "react" ? "(typeof window !== \"undefined\" ? window.React : undefined)" : "(typeof window !== \"undefined\" ? window.ReactDOM : undefined)"};`,
       loader: "js",
     }));
   },

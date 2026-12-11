@@ -1,302 +1,596 @@
-// 16x16-chunk city (256x256): irregular road grid, subdivided lots with varied
-// spacing, downtown height gradient, plazas, trees. One hollow open-floor
-// building per lot. Muted real-city palette: weighted solid facades (concrete,
-// terracotta, brick, stone) with dark ground floors and stone lintel bands,
-// per district. Declarative only (no state/effects) so headless export works.
+// Cosmic Hands Meteor Frame — 3-Stage Canonical Anatomy & Rigid World Placement
+// Meteor anchor sphere: center [CX, CY, CZ] = [74, 44, 42], R_m = 34 (keep-out R_safe = 40.0)
 
-const { Structure, Fill, Hollow, Pillar, Stairs, Slab, Block, Door, Air } =
-  window.GtnhBlueprint;
+const { Structure, Block, GradientStrip, gradientSampler } = window.GtnhBlueprint;
 
-const CHUNKS = 16;
-const CHUNK = 16;
-const SIZE = CHUNKS * CHUNK; // 256
-const SIZE_H = 24;
+const SIZE = [148, 96, 102];
+const CX = 74;
+const CY = 44;
+const CZ = 42;
+const R_METEOR = 34;
+const R_SAFE = 40.0;
 
-const DOOR = "minecraft:wooden_door@0";
-const GLOW = "minecraft:glowstone@0";
-const LEAVES = "minecraft:leaves@4"; // acacia
-const TRUNK = "minecraft:log2@0"; // oak
-const GRASS = "minecraft:grass@0";
-
-// Facade palette per district, keyed by Chebyshev distance from center.
-// facade: weighted pool of wall materials; base: ground-floor color;
-// roof/window trim: per district as before.
-const TRIM = [
-  {
-    // core: glass-and-steel towers
-    roofSlab: "minecraft:stone_slab@7", // quartz slab
-    window: "minecraft:stained_glass_pane@3", // light blue
-    facade: [["minecraft:quartz_block@0", 3], ["minecraft:stained_hardened_clay@0", 2], ["minecraft:stained_hardened_clay@8", 2], ["minecraft:iron_block@0", 1], ["minecraft:stonebrick@0", 1]],
-    base: "minecraft:stained_hardened_clay@15", // black terracotta base
-    band: "minecraft:stone_slab@7",
-  },
-  {
-    // mid: mixed masonry
-    roofSlab: "minecraft:stone_slab@5", // stone brick slab
-    window: "minecraft:stained_glass_pane@7", // gray
-    facade: [["minecraft:stonebrick@0", 3], ["minecraft:stained_hardened_clay@8", 2], ["minecraft:stained_hardened_clay@7", 1], ["minecraft:brick_block@0", 2]],
-    base: "minecraft:stonebrick@0",
-    band: "minecraft:stone_slab@5",
-  },
-  {
-    // outer: brick apartments
-    roofSlab: "minecraft:stone_slab@1", // sandstone slab
-    window: "minecraft:stained_glass_pane@15", // black
-    facade: [["minecraft:brick_block@0", 3], ["minecraft:hardened_clay@0", 2], ["minecraft:stained_hardened_clay@14", 1], ["minecraft:stained_hardened_clay@12", 1]],
-    base: "minecraft:stonebrick@0",
-    band: "minecraft:stone_slab@1",
-  },
-  {
-    // edge: stucco and timber suburb
-    roofSlab: "minecraft:wooden_slab@1", // spruce slab
-    window: "minecraft:glass_pane@0",
-    facade: [["minecraft:hardened_clay@0", 3], ["minecraft:stained_hardened_clay@8", 2], ["minecraft:stained_hardened_clay@12", 1], ["minecraft:planks@1", 2]],
-    base: "minecraft:cobblestone@0",
-    band: "minecraft:wooden_slab@1",
-  },
+// Approved dark stone / cobbled gradient (dark gradiant.png, 12 stops, GTNH 2.9 verified)
+const STONE_WAYPOINTS = [
+  "minecraft:coal_block@0",
+  "minecraft:obsidian@0",
+  "etfuturum:blackstone@0",
+  "etfuturum:blackstone@1",
+  "etfuturum:deepslate_bricks@2",
+  "chisel:grimstone@1",
+  "etfuturum:deepslate_bricks@0",
+  "etfuturum:cobbled_deepslate@0",
+  "etfuturum:deepslate@0",
+  "etfuturum:tuff@0",
+  "minecraft:stone@0",
+  "minecraft:cobblestone@0",
 ];
 
-function hash(...xs) {
-  let h = 2166136261;
-  for (const x of xs) {
-    h = Math.imul(h ^ x, 16777619);
-    h = (h << 13) | (h >>> 19);
+// Recessed violet/purple crystal accents
+const PURPLE_LAPIS = "ExtraUtilities:greenscreen@10";
+const MAGENTA_LAPIS = "ExtraUtilities:greenscreen@2";
+const VOIDSTONE = "chisel:voidstone@0";
+
+// ---------------- Math & SDF Primitives ----------------
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const mix = (a, b, t) => a + (b - a) * t;
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const DEG = Math.PI / 180;
+
+function smin(a, b, k) {
+  if (k <= 0) return a < b ? a : b;
+  const h = clamp(0.5 + (0.5 * (b - a)) / k, 0, 1);
+  return mix(b, a, h) - k * h * (1 - h);
+}
+
+function smax(a, b, k) {
+  return -smin(-a, -b, k);
+}
+
+function sdSphere(px, py, pz, cx, cy, cz, r) {
+  return Math.hypot(px - cx, py - cy, pz - cz) - r;
+}
+
+function sdEllipsoid(px, py, pz, cx, cy, cz, rx, ry, rz) {
+  const x = (px - cx) / rx;
+  const y = (py - cy) / ry;
+  const z = (pz - cz) / rz;
+  const k0 = Math.hypot(x, y, z);
+  if (k0 < 1e-6) return -Math.min(rx, ry, rz);
+  const k1 = Math.hypot(x / rx, y / ry, z / rz);
+  return (k0 * (k0 - 1)) / k1;
+}
+
+function sdRoundCone(px, py, pz, ax, ay, az, bx, by, bz, r1, r2) {
+  const bax = bx - ax;
+  const bay = by - ay;
+  const baz = bz - az;
+  const l2 = bax * bax + bay * bay + baz * baz;
+  if (l2 < 1e-8) return Math.hypot(px - ax, py - ay, pz - az) - Math.max(r1, r2);
+  const rr = r1 - r2;
+  const a2 = l2 - rr * rr;
+  const il2 = 1.0 / l2;
+
+  const pax = px - ax;
+  const pay = py - ay;
+  const paz = pz - az;
+  const y = pax * bax + pay * bay + paz * baz;
+  const z = y - l2;
+
+  const x0 = pax * l2 - bax * y;
+  const x1 = pay * l2 - bay * y;
+  const x2 = paz * l2 - baz * y;
+  const x2sq = x0 * x0 + x1 * x1 + x2 * x2;
+  const y2 = y * y * l2;
+  const z2 = z * z * l2;
+
+  const k = Math.sign(rr) * rr * rr * x2sq;
+  if (Math.sign(z) * a2 * z2 > k) return Math.sqrt(x2sq + z2) * il2 - r2;
+  if (Math.sign(y) * a2 * y2 < k) return Math.sqrt(x2sq + y2) * il2 - r1;
+  return (Math.sqrt(x2sq * a2 * il2) + y * rr) * il2 - r1;
+}
+
+// ---------------- STAGE 1: Canonical Local-Space Hand ----------------
+// Local space conventions:
+// - Wrist cut flat at lz = 0, fingers extend toward +lz
+// - Inner palm faces +lx, dorsal back faces -lx
+// - Lateral width along ly: Pinky at -ly, Index/Thumb at +ly
+
+function buildFingerSegments(origin, splayDeg, curlsDeg, lengths, radii) {
+  const splay = splayDeg * DEG;
+  const sy = Math.sin(splay);
+  const cz = Math.cos(splay);
+  const segs = [];
+  let p = [origin[0], origin[1], origin[2]];
+  let cumCurl = 0;
+
+  for (let i = 0; i < lengths.length; i++) {
+    cumCurl += curlsDeg[i] * DEG;
+    // Constrained FK: curl rotates strictly inside the finger plane (toward +lx), zero lateral twist
+    const dir = [
+      Math.sin(cumCurl),
+      Math.cos(cumCurl) * sy,
+      Math.cos(cumCurl) * cz,
+    ];
+    const next = [
+      p[0] + dir[0] * lengths[i],
+      p[1] + dir[1] * lengths[i],
+      p[2] + dir[2] * lengths[i],
+    ];
+    segs.push({ a: p, b: next, r1: radii[i], r2: radii[i + 1] });
+    p = next;
   }
-  h = Math.imul(h ^ (h >>> 16), 1274126177);
+  return segs;
+}
+
+function buildThumbSegments(origin, yawDeg, pitchDeg, curlsDeg, lengths, radii) {
+  // Opposable thumb: starts at (+3.5, +13.0, 12.0), angles forward (+Z), outward (+Y), inward (+X)
+  const yaw = yawDeg * DEG;
+  const pitch = pitchDeg * DEG;
+  const segs = [];
+  let p = [origin[0], origin[1], origin[2]];
+  let cIn = 0;
+
+  for (let i = 0; i < lengths.length; i++) {
+    cIn += curlsDeg[i] * DEG;
+    const raw = [
+      Math.sin(pitch + cIn),
+      Math.cos(pitch + cIn) * Math.sin(yaw) * (1 - 0.35 * i),
+      Math.cos(pitch + cIn) * Math.cos(yaw),
+    ];
+    const len = Math.hypot(raw[0], raw[1], raw[2]);
+    const dir = [raw[0] / len, raw[1] / len, raw[2] / len];
+    const next = [
+      p[0] + dir[0] * lengths[i],
+      p[1] + dir[1] * lengths[i],
+      p[2] + dir[2] * lengths[i],
+    ];
+    segs.push({ a: p, b: next, r1: radii[i], r2: radii[i + 1] });
+    p = next;
+  }
+  return segs;
+}
+
+// Finger proportions & tightly packed MCP knuckle anchors
+const FINGERS = [
+  {
+    name: "index",
+    origin: [0.0, 11.5, 34.0],
+    splayDeg: 9,
+    curlsDeg: [22, 32, 11],
+    lengths: [15.0, 10.0, 7.5],
+    radii: [3.8, 3.0, 2.3, 1.85],
+  },
+  {
+    name: "middle",
+    origin: [0.0, 3.5, 36.0],
+    splayDeg: 2,
+    curlsDeg: [23, 34, 12],
+    lengths: [17.0, 11.0, 8.0],
+    radii: [4.0, 3.2, 2.4, 1.95],
+  },
+  {
+    name: "ring",
+    origin: [0.0, -4.5, 34.0],
+    splayDeg: -5,
+    curlsDeg: [24, 36, 13],
+    lengths: [15.5, 10.0, 7.5],
+    radii: [3.7, 2.9, 2.2, 1.8],
+  },
+  {
+    name: "pinky",
+    origin: [0.0, -12.0, 30.0],
+    splayDeg: -12,
+    curlsDeg: [25, 38, 14],
+    lengths: [12.0, 8.0, 6.0],
+    radii: [3.1, 2.4, 1.8, 1.45],
+  },
+].map((f) => ({
+  ...f,
+  segs: buildFingerSegments(f.origin, f.splayDeg, f.curlsDeg, f.lengths, f.radii),
+}));
+
+const THUMB = (() => {
+  const origin = [3.5, 13.0, 12.0];
+  const radii = [4.6, 3.6, 2.6];
+  const lengths = [14.0, 11.0];
+  return {
+    origin,
+    segs: buildThumbSegments(origin, 32, 22, [10, 26], lengths, radii),
+  };
+})();
+
+function sdCanonicalPalm(lx, ly, lz) {
+  // Contiguous sculpted palm slab from z = 0..36:
+  // Width ~20 at wrist, widening smoothly to ~31 at knuckles; ~27 wide at z=18
+  const t = clamp(lz / 36.0, 0, 1);
+  const hw = mix(10.2, 15.8, Math.pow(t, 0.72));
+  const ht = 4.9 + 0.35 * Math.sin(Math.PI * t);
+  const yMid = mix(0.2, -0.35, t);
+  const rEdge = 2.4;
+
+  // Rounded box cross-section in XY
+  const qx = Math.abs(lx) - (ht - rEdge);
+  const qy = Math.abs(ly - yMid) - (hw - rEdge);
+  const dXY =
+    Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) +
+    Math.min(Math.max(qx, qy), 0) -
+    rEdge;
+
+  // Knuckle arch line slopes from Middle/Index down toward Pinky (-Y)
+  const zTop =
+    35.8 -
+    1.8 * smoothstep(3.5, 13.5, ly) -
+    5.4 * smoothstep(-2.0, -13.5, ly);
+  const dSlab = smax(dXY, lz - zTop, 2.2);
+
+  // Thenar mound (+X/+Y/low-Z thumb muscle pad, thickening pad to ~12-13)
+  const dThenar = sdEllipsoid(lx, ly, lz, 3.3, 8.2, 12.5, 3.6, 5.8, 10.5);
+  let d = smin(dSlab, dThenar, 2.8);
+
+  // Hypothenar ridge (outer heel on -Y)
+  const dHypo = sdRoundCone(lx, ly, lz, 1.3, -9.8, 4.0, 1.6, -11.8, 25.0, 3.3, 3.6);
+  d = smin(d, dHypo, 2.4);
+
+  // Dorsal tendons (4 subtle extensor ridges along back -X) + knuckle bumps
+  let dTendons = 1e6;
+  for (let i = 0; i < FINGERS.length; i++) {
+    const f = FINGERS[i];
+    const [mx, my, mz] = f.origin;
+    const wyStart = my * 0.48;
+    const tend = sdRoundCone(
+      lx,
+      ly,
+      lz,
+      -4.1,
+      wyStart,
+      2.5,
+      -3.8,
+      my,
+      mz - 1.5,
+      1.35,
+      1.65
+    );
+    const knuckleBump = sdSphere(lx, ly, lz, -2.0, my, mz - 0.8, f.radii[0] * 0.92);
+    dTendons = Math.min(dTendons, tend, knuckleBump);
+  }
+  d = smin(d, dTendons, 1.8);
+
+  // Concave palm hollow (+X face, z=14..28, y=-6..6) carving ~2.5-3.5 inward while keeping >=8 thick
+  const dHollow = sdEllipsoid(lx, ly, lz, 6.4, 0.2, 20.5, 4.4, 7.2, 8.2);
+  d = smax(d, -dHollow, 2.0);
+
+  return d;
+}
+
+function evalCanonicalHand(lx, ly, lz, detailOut = null) {
+  // Fast early Z/XY reject for grid evaluation outside local envelope
+  if (lz < -2.0 || lz > 72.0 || Math.abs(ly) > 34.0 || lx < -12.0 || lx > 38.0) {
+    return 10.0;
+  }
+
+  const dPalm = sdCanonicalPalm(lx, ly, lz);
+
+  // Fingers + joint spheres (webbing fused cleanly into MCP ridge with smin k=2.0)
+  let dFingers = 1e6;
+  let creaseHint = 0;
+  for (let fi = 0; fi < FINGERS.length; fi++) {
+    const f = FINGERS[fi];
+    for (let si = 0; si < f.segs.length; si++) {
+      const s = f.segs[si];
+      const segD = sdRoundCone(
+        lx,
+        ly,
+        lz,
+        s.a[0],
+        s.a[1],
+        s.a[2],
+        s.b[0],
+        s.b[1],
+        s.b[2],
+        s.r1,
+        s.r2
+      );
+      dFingers = Math.min(dFingers, segD);
+      if (si === 1 || si === 2) {
+        const jD = sdSphere(lx, ly, lz, s.a[0], s.a[1], s.a[2], s.r1 + 0.35);
+        dFingers = smin(dFingers, jD, 0.8);
+        if (jD < 1.2) creaseHint = Math.max(creaseHint, 1 - clamp(jD / 1.2, 0, 1));
+      }
+    }
+  }
+
+  let d = smin(dPalm, dFingers, 2.0);
+
+  // Thumb fused smoothly into Thenar mound (k = 3.0)
+  let dThumb = 1e6;
+  for (let si = 0; si < THUMB.segs.length; si++) {
+    const s = THUMB.segs[si];
+    const segD = sdRoundCone(
+      lx,
+      ly,
+      lz,
+      s.a[0],
+      s.a[1],
+      s.a[2],
+      s.b[0],
+      s.b[1],
+      s.b[2],
+      s.r1,
+      s.r2
+    );
+    dThumb = Math.min(dThumb, segD);
+    if (si === 1) {
+      dThumb = smin(dThumb, sdSphere(lx, ly, lz, s.a[0], s.a[1], s.a[2], s.r1 + 0.35), 0.9);
+    }
+  }
+  d = smin(d, dThumb, 3.0);
+
+  // Flat wrist cut at z = 0 with 1-block bevel chamfer + recessed inner plate
+  if (lz < 3.0) {
+    // Chamfer narrows slightly right on the z=0..1 rim
+    const rimChamfer = lz < 1.2 ? (1.2 - lz) * 0.75 : 0;
+    d += rimChamfer;
+    d = Math.max(d, -lz);
+  }
+
+  if (detailOut) {
+    // Crevice / palm hollow / tendon groove hints for recessed violet accent placement
+    const dHollowProx = Math.abs(sdEllipsoid(lx, ly, lz, 6.4, 0.2, 20.5, 4.4, 7.2, 8.2));
+    const palmCrease =
+      lx > 1.2 && lz > 12 && lz < 32 && dHollowProx < 2.2 ? 1.0 : 0.0;
+    const wristChannel = lz >= 0 && lz < 2.4 && d < -0.6 ? 1.0 : 0.0;
+    detailOut.violetMask = Math.max(palmCrease * 0.9, wristChannel * 0.85, creaseHint * 0.65);
+    detailOut.isInner = lx > 1.5 ? 1 : 0;
+  }
+
+  return d;
+}
+
+// ---------------- STAGE 2: Rigid World Transform & Pose Placement ----------------
+function norm3(v) {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
+function makeHandFrame({ origin, mirrorY, mirrorX, pitchDeg, yawDeg, rollDeg }) {
+  // Base orthogonal basis before mirror: canonical +X, +Y, +Z
+  let ex = [mirrorX ? -1 : 1, 0, 0];
+  let ey = [0, mirrorY ? -1 : 1, 0];
+  let ez = [0, 0, 1];
+
+  const rotAxis = (v, ax, deg) => {
+    const a = deg * DEG;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    if (ax === "X") return [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
+    if (ax === "Y") return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+    return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
+  };
+
+  // Apply Pitch (X), Yaw (Y), and local Roll around ez (Z)
+  for (const ax of ["X", "Y"]) {
+    const deg = ax === "X" ? pitchDeg : yawDeg;
+    ex = rotAxis(ex, ax, deg);
+    ey = rotAxis(ey, ax, deg);
+    ez = rotAxis(ez, ax, deg);
+  }
+  const r = rollDeg * DEG;
+  const cr = Math.cos(r);
+  const sr = Math.sin(r);
+  const exRolled = [
+    ex[0] * cr + ey[0] * sr,
+    ex[1] * cr + ey[1] * sr,
+    ex[2] * cr + ey[2] * sr,
+  ];
+  const eyRolled = [
+    -ex[0] * sr + ey[0] * cr,
+    -ex[1] * sr + ey[1] * cr,
+    -ex[2] * sr + ey[2] * cr,
+  ];
+  ex = norm3(exRolled);
+  ey = norm3(eyRolled);
+  ez = norm3(ez);
+
+  return { origin, ex, ey, ez };
+}
+
+function evalFrame(frame, wx, wy, wz, detailOut = null) {
+  const dx = wx - frame.origin[0];
+  const dy = wy - frame.origin[1];
+  const dz = wz - frame.origin[2];
+  const lx = dx * frame.ex[0] + dy * frame.ex[1] + dz * frame.ex[2];
+  const ly = dx * frame.ey[0] + dy * frame.ey[1] + dz * frame.ey[2];
+  const lz = dx * frame.ez[0] + dy * frame.ez[1] + dz * frame.ez[2];
+  return evalCanonicalHand(lx, ly, lz, detailOut);
+}
+
+// Asymmetric sculptural hand frames hugging R=34 meteor around [0,0,0]
+// Left hand (-X): palm facing +X, ~18 deg forward roll, wrist back-left-low reaching forward-up
+// Right hand (+X): opposite-handed mirror, slightly higher and more upright so concave palm shows
+const LEFT_FRAME = makeHandFrame({
+  origin: [-52.0, -14.0, -6.0],
+  mirrorX: false,
+  mirrorY: true,
+  pitchDeg: -19,
+  yawDeg: 19.5,
+  rollDeg: -16,
+});
+
+const RIGHT_FRAME = makeHandFrame({
+  origin: [52.0, -10.0, -5.5],
+  mirrorX: true,
+  mirrorY: true,
+  pitchDeg: -22,
+  yawDeg: -19.5,
+  rollDeg: -7,
+});
+
+function evalWorld(wx, wy, wz, detailOut = null) {
+  const dL = evalFrame(LEFT_FRAME, wx, wy, wz, detailOut);
+  const dR = evalFrame(RIGHT_FRAME, wx, wy, wz, detailOut ? {} : null);
+  let d = dL;
+  if (dR < dL) {
+    d = dR;
+    if (detailOut) evalFrame(RIGHT_FRAME, wx, wy, wz, detailOut);
+  }
+  // Smooth meteor keep-out safety guard (only kicks in if any edge tries to breach R_SAFE = 40)
+  const rMeteor = Math.hypot(wx, wy, wz);
+  d = smax(d, R_SAFE - rMeteor, 0.8);
+  return d;
+}
+
+// Expose Stage 1 & Stage 2 functions cleanly for audit checks without touching React output
+if (typeof globalThis !== "undefined") {
+  globalThis.__cosmicHandCanonical = {
+    SIZE,
+    CX,
+    CY,
+    CZ,
+    R_METEOR,
+    R_SAFE,
+    FINGERS,
+    THUMB,
+    LEFT_FRAME,
+    RIGHT_FRAME,
+    evalCanonicalHand,
+    evalFrame,
+    evalWorld,
+  };
+}
+
+// ---------------- Hash & Shading ----------------
+function hash3(x, y, z) {
+  let h = (x * 374761393 + y * 668265263 + z * 2147483647) | 0;
+  h = (h ^ (h >>> 13)) * 1274126177;
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
-const R = (seed, lo, hi) => lo + Math.floor(hash(seed, 1013904223) * (hi - lo + 1));
 
-// Weighted pick from [[block, weight], ...].
-function pick(pool, r) {
-  let total = 0;
-  for (const [, w] of pool) total += w;
-  let acc = r * total;
-  for (const [b, w] of pool) {
-    acc -= w;
-    if (acc < 0) return b;
-  }
-  return pool[pool.length - 1][0];
-}
+const LIGHT_DIR = norm3([-0.28, 0.80, 0.52]);
 
-// ---- Irregular road grid ----------------------------------------------------
-const vX = [];
-for (let i = 0; i < 8; i++) {
-  const jitter = i % 2 === 0 ? R(i, -4, 4) : R(i + 50, -4, 4);
-  vX.push(i * 32 + Math.max(6, Math.min(24, 16 + jitter)));
-}
-const vZ = [];
-for (let i = 0; i < 8; i++) {
-  const jitter = i % 2 === 0 ? R(i + 90, -4, 4) : R(i + 140, -4, 4);
-  vZ.push(i * 32 + Math.max(6, Math.min(24, 16 + jitter)));
-}
-const CX = 127.5;
+function buildCosmicHandsOps() {
+  const [SX, SY, SZ] = SIZE;
+  const total = SX * SY * SZ;
+  const distField = new Float32Array(total);
+  const solid = new Uint8Array(total);
 
-function Building({ lot, trim, r }) {
-  const { bx, bz, w, d, H } = lot;
-  const ex = bx + w - 1;
-  const ez = bz + d - 1;
-  const midX = bx + Math.floor(w / 2);
+  const idx = (x, y, z) => (y * SZ + z) * SX + x;
 
-  const kids = [];
-  let k = 0;
-  const key = () => `b${bx}-${bz}-${k++}`;
-
-  // Facade: solid, one weighted-pick material; darker ground floor + a stone
-  // lintel slab band above the windows (real-city massing).
-  const wall = pick(trim.facade, r);
-  const groundTop = Math.min(3, H); // dark base band y=1..min(3,H)
-  const lintelY = 5; // stone band above the window band (y=3..4)
-
-  for (let y = 1; y <= H; y++) {
-    let c = wall;
-    if (y <= groundTop) c = trim.base;
-    kids.push(<Fill key={key()} block={c} from={[bx, y, bz]} to={[ex, y, bz]} />);
-    kids.push(<Fill key={key()} block={c} from={[bx, y, ez]} to={[ex, y, ez]} />);
-    if (ez - bz > 1) {
-      kids.push(<Fill key={key()} block={c} from={[bx, y, bz + 1]} to={[bx, y, ez - 1]} />);
-      kids.push(<Fill key={key()} block={c} from={[ex, y, bz + 1]} to={[ex, y, ez - 1]} />);
-    }
-  }
-  // Lintel band above the first window row on all four walls.
-  const band = trim.band;
-  kids.push(<Fill key={key()} block={band} from={[bx, lintelY, bz]} to={[ex, lintelY, bz]} />);
-  kids.push(<Fill key={key()} block={band} from={[bx, lintelY, ez]} to={[ex, lintelY, ez]} />);
-  kids.push(<Fill key={key()} block={band} from={[bx, lintelY, bz + 1]} to={[bx, lintelY, ez - 1]} />);
-  kids.push(<Fill key={key()} block={band} from={[ex, lintelY, bz + 1]} to={[ex, lintelY, ez - 1]} />);
-  // Door on the south wall, 2 wide, 2 tall.
-  const doorZ = ez;
-  kids.push(<Air key={key()} from={[midX, 1, doorZ]} to={[midX + 1, 2, doorZ]} />);
-  kids.push(<Door key={key()} block={DOOR} at={[midX, 1, doorZ]} facing="north" />);
-  // Window band y=3..4, all four walls, skipping door columns.
-  kids.push(<Fill key={key()} block={trim.window} from={[bx + 2, 3, bz]} to={[ex - 2, 4, bz]} />);
-  kids.push(<Fill key={key()} block={trim.window} from={[bx + 2, 3, doorZ]} to={[midX - 2, 4, doorZ]} />);
-  kids.push(<Fill key={key()} block={trim.window} from={[midX + 3, 3, doorZ]} to={[ex - 2, 4, doorZ]} />);
-  kids.push(<Fill key={key()} block={trim.window} from={[bx, 3, bz + 2]} to={[bx, 4, ez - 2]} />);
-  kids.push(<Fill key={key()} block={trim.window} from={[ex, 3, bz + 2]} to={[ex, 4, ez - 2]} />);
-  // Glowstone nooks: four interior ceiling corners.
-  for (const [gx, gz] of [[bx + 1, bz + 1], [ex - 1, bz + 1], [bx + 1, ez - 1], [ex - 1, ez - 1]]) {
-    kids.push(<Block key={key()} block={GLOW} at={[gx, H, gz]} />);
-  }
-  // Flat slab roof at H+1.
-  kids.push(<Slab key={key()} block={trim.roofSlab} at={[bx, H + 1, bz]} to={[ex, H + 1, ez]} />);
-  // Rooftop details.
-  const rw = w >= 12 ? 4 : 2;
-  const rx = bx + ((w - rw) >> 1);
-  const rz = bz + ((d - rw) >> 1);
-  if (H >= 12) {
-    // Mechanical penthouse in the facade material, own glowstone nooks.
-    const ph = Math.min(3, Math.floor(hash(bx, bz, 77) * 3) + 1);
-    const phTop = Math.min(H + 1 + ph, SIZE_H - 2);
-    kids.push(<Hollow key={key()} block={wall} from={[rx, H + 1, rz]} to={[rx + rw - 1, phTop, rz + rw - 1]} noFloor noCeiling />);
-    for (const [gx, gz] of [[rx, rz], [rx + rw - 1, rz + rw - 1]]) {
-      kids.push(<Block key={key()} block={GLOW} at={[gx, phTop, gz]} />);
-    }
-    kids.push(<Slab key={key()} block={trim.roofSlab} at={[rx, phTop + 1, rz]} to={[rx + rw - 1, phTop + 1, rz + rw - 1]} />);
-  } else if (H >= 8) {
-    // Low parapet in the facade material.
-    const yy = H + 2;
-    kids.push(<Fill key={key()} block={wall} from={[bx, yy, bz]} to={[ex, yy, bz]} />);
-    kids.push(<Fill key={key()} block={wall} from={[bx, yy, ez]} to={[ex, yy, ez]} />);
-    kids.push(<Fill key={key()} block={wall} from={[bx, yy, bz + 1]} to={[bx, yy, ez - 1]} />);
-    kids.push(<Fill key={key()} block={wall} from={[ex, yy, bz + 1]} to={[ex, yy, ez - 1]} />);
-  } else {
-    // Small houses: gable roof, ridge along x.
-    const top = H + 1;
-    const stair = trim.roofSlab === "minecraft:wooden_slab@1" ? "minecraft:spruce_stairs@0" : "minecraft:sandstone_stairs@0";
-    for (let s = 0; s < Math.floor(d / 2); s++) {
-      kids.push(<Stairs key={key()} block={stair} at={[bx, top + s, bz + s]} to={[ex, top + s, bz + s]} facing="south" />);
-      kids.push(<Stairs key={key()} block={stair} at={[bx, top + s, ez - s]} to={[ex, top + s, ez - s]} facing="north" />);
-    }
-    if (d % 2 === 1) kids.push(<Slab key={key()} block={trim.roofSlab} at={[bx, top + Math.floor(d / 2), bz + Math.floor(d / 2)]} to={[ex, top + Math.floor(d / 2), bz + Math.floor(d / 2)]} />);
-  }
-  return kids;
-}
-
-function Tree({ at }) {
-  const [tx, tz] = at;
-  const h = R(tx * 31 + tz, 3, 4);
-  const kids = [];
-  let k = 0;
-  const key = () => `t${tx}-${tz}-${k++}`;
-  kids.push(<Pillar key={key()} block={TRUNK} at={[tx, 1, tz]} to={[tx, h, tz]} axis="y" />);
-  kids.push(<Fill key={key()} block={LEAVES} from={[tx - 2, h - 1, tz - 2]} to={[tx + 2, h - 1, tz + 2]} />);
-  kids.push(<Fill key={key()} block={LEAVES} from={[tx - 1, h, tz - 1]} to={[tx + 1, h, tz + 1]} />);
-  kids.push(<Block key={key()} block={LEAVES} at={[tx, h + 1, tz]} />);
-  return kids;
-}
-
-const children = [];
-
-// Ground: gravel base, roads and plazas overwrite it later.
-children.push(
-  <Fill key="ground" block="minecraft:gravel@0" from={[0, 0, 0]} to={[SIZE - 1, 0, SIZE - 1]} />
-);
-
-// Roads: 5-wide gravel strips (3 travel + shoulder).
-const roadKids = [];
-let rk = 0;
-for (const x of vX) {
-  roadKids.push(<Fill key={`rx${rk++}`} block="minecraft:gravel@0" from={[x - 1, 0, 0]} to={[x + 1, 0, SIZE - 1]} />);
-}
-for (const z of vZ) {
-  roadKids.push(<Fill key={`rz${rk++}`} block="minecraft:gravel@0" from={[0, 0, z - 1]} to={[SIZE - 1, 0, z + 1]} />);
-}
-children.push(...roadKids);
-
-// Lots: cell between adjacent roads; plaza if too small; else subdivide.
-const seen = new Set();
-for (let i = 0; i <= vX.length; i++) {
-  for (let j = 0; j <= vZ.length; j++) {
-    const x0 = i === 0 ? 0 : vX[i - 1] + 3;
-    const x1 = i === vX.length ? SIZE - 1 : vX[i] - 3;
-    const z0 = j === 0 ? 0 : vZ[j - 1] + 3;
-    const z1 = j === vZ.length ? SIZE - 1 : vZ[j] - 3;
-    if (x1 < x0 || z1 < z0) continue;
-    if (x1 - x0 + 1 < 12 || z1 - z0 + 1 < 12) {
-      // Too small to subdivide: plaza. Grass with trees.
-      const seed = i * 17 + j;
-      children.push(<Fill key={`pl${i}-${j}`} block={GRASS} from={[x0, 0, z0]} to={[x1, 0, z1]} />);
-      const nTrees = Math.max(1, Math.floor(((x1 - x0 + 1) * (z1 - z0 + 1)) / 60));
-      for (let t = 0; t < nTrees; t++) {
-        const tx = Math.min(SIZE - 3, Math.max(2, x0 + 2 + R(seed, 0, Math.max(0, x1 - x0 - 3))));
-        const tz = Math.min(SIZE - 3, Math.max(2, z0 + 2 + R(seed + 500 + t * 13, 0, Math.max(0, z1 - z0 - 3))));
-        children.push(...Tree({ at: [tx, tz] }));
+  for (let y = 0; y < SY; y++) {
+    const wy = y - CY;
+    for (let z = 0; z < SZ; z++) {
+      const wz = z - CZ;
+      for (let x = 0; x < SX; x++) {
+        const wx = x - CX;
+        const d = evalWorld(wx, wy, wz);
+        const i = idx(x, y, z);
+        distField[i] = d;
+        if (d <= 0) solid[i] = 1;
       }
-      continue;
     }
-    const subX = hash(i, j, 3) < 0.45 && x1 - x0 + 1 >= 24 ? 2 : 1;
-    const subZ = hash(i, j, 4) < 0.45 && z1 - z0 + 1 >= 24 ? 2 : 1;
-    const boundsX = subX === 2 ? [[x0, Math.floor((x0 + x1) / 2) - 1], [Math.floor((x0 + x1) / 2) + 2, x1]] : [[x0, x1]];
-    const boundsZ = subZ === 2 ? [[z0, Math.floor((z0 + z1) / 2) - 1], [Math.floor((z0 + z1) / 2) + 2, z1]] : [[z0, z1]];
-    for (const [lx0, lx1] of boundsX) {
-      for (const [lz0, lz1] of boundsZ) {
-        const lotKey = `${lx0}-${lz0}`;
-        if (seen.has(lotKey)) continue;
-        seen.add(lotKey);
-        const lw = lx1 - lx0 + 1;
-        const ld = lz1 - lz0 + 1;
-        // Footprint 10-14 x 8-16, clamped to the lot.
-        let w = 10 + Math.floor(hash(lx0, lz0, 31) * 5); // 10..14
-        let d = 8 + Math.floor(hash(lx0, lz0, 32) * 9); // 8..16
-        if (w > lw) w = lw;
-        if (d > ld) d = ld;
-        if (w < 10 || d < 8) {
-          // Lot too tight for the spec: plaza.
-          children.push(<Fill key={`pl2${lotKey}`} block={GRASS} from={[lx0, 0, lz0]} to={[lx1, 0, lz1]} />);
-          const nTrees = Math.max(1, Math.floor((lw * ld) / 60));
-          for (let t = 0; t < nTrees; t++) {
-            const tx = Math.min(SIZE - 3, Math.max(2, lx0 + R(lx0 * 7 + lz0 + t, 0, Math.max(0, lw - 3))));
-            const tz = Math.min(SIZE - 3, Math.max(2, lz0 + R(lx0 * 5 + lz1 + t * 7, 0, Math.max(0, ld - 3))));
-            children.push(...Tree({ at: [tx, tz] }));
-          }
-          continue;
+  }
+
+  const stoneSampler = gradientSampler(STONE_WAYPOINTS, STONE_WAYPOINTS.length, {
+    spacing: "distance",
+    uniformity: 0.35,
+    mode: "noise",
+    randomness: 0.28,
+    scale: 5,
+    octaves: 2,
+    seed: 17,
+  });
+
+  const ops = [];
+  const detail = { violetMask: 0, isInner: 0 };
+
+  for (let y = 1; y < SY - 1; y++) {
+    const wy = y - CY;
+    for (let z = 1; z < SZ - 1; z++) {
+      const wz = z - CZ;
+      for (let x = 1; x < SX - 1; x++) {
+        const i = idx(x, y, z);
+        if (!solid[i]) continue;
+
+        // 100% hollow surface shell extraction (only voxels touching air on a 6-face)
+        const isShell =
+          !solid[i - 1] ||
+          !solid[i + 1] ||
+          !solid[i - SX] ||
+          !solid[i + SX] ||
+          !solid[i - SX * SZ] ||
+          !solid[i + SX * SZ];
+        if (!isShell) continue;
+
+        const wx = x - CX;
+        evalWorld(wx, wy, wz, detail);
+
+        // Surface normal via SDF gradient
+        const nx = distField[i + 1] - distField[i - 1];
+        const ny = distField[i + SX * SZ] - distField[i - SX * SZ];
+        const nz = distField[i + SX] - distField[i - SX];
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const n = [nx / nl, ny / nl, nz / nl];
+
+        const diff = Math.max(
+          0,
+          n[0] * LIGHT_DIR[0] + n[1] * LIGHT_DIR[1] + n[2] * LIGHT_DIR[2]
+        );
+
+        // Crevice / AO approximation from offset SDF step
+        const aoSample = evalWorld(
+          wx + n[0] * 2.5,
+          wy + n[1] * 2.5,
+          wz + n[2] * 2.5
+        );
+        const ao = clamp(aoSample / 2.5, 0.25, 1.0);
+
+        // Subtle rim glow facing toward the meteor center
+        const invR = 1.0 / (Math.hypot(wx, wy, wz) || 1);
+        const meteorFacing = clamp(
+          (-n[0] * wx - n[1] * wy - n[2] * wz) * invR,
+          0,
+          1
+        );
+
+        const h = hash3(x, y, z);
+        let blockKey;
+
+        // Recessed violet highlights on inner palm creases, joint recesses, and wrist bevel
+        if (detail.violetMask > 0.72 && h < 0.36 && meteorFacing > 0.15) {
+          blockKey =
+            h < 0.14
+              ? VOIDSTONE
+              : h < 0.27
+              ? PURPLE_LAPIS
+              : MAGENTA_LAPIS;
+        } else {
+          // Baked shading along dark-stone gradient [0=coal_block .. 1=cobblestone]
+          const shadeT = clamp(
+            0.14 + 0.56 * diff * ao + 0.22 * meteorFacing + 0.10 * clamp((wy + 16) / 48, 0, 1),
+            0.0,
+            0.96
+          );
+          blockKey = stoneSampler.sample(x, y, z, shadeT);
         }
-        // Random offset inside leftover space -> varied setback per lot.
-        const ox = R(lx0 * 13 + lz0, 0, lw - w);
-        const oz = R(lx1 * 7 + lz1, 0, ld - d);
-        const bx = lx0 + ox, bz = lz0 + oz;
-        const ex = bx + w - 1, ez = bz + d - 1;
-        // Height: distance grade + noise, 7-20 interior.
-        const cxm = (bx + ex) / 2, czm = (bz + ez) / 2;
-        const dist = Math.max(Math.abs(cxm - CX), Math.abs(czm - CX));
-        const grad = dist < 48 ? 0 : dist < 88 ? 1 : dist < 120 ? 2 : 3;
-        const n = hash(bx, bz, 9);
-        let H;
-        if (grad === 0) H = 14 + Math.floor(n * 7); // 14..20
-        else if (grad === 1) H = 9 + Math.floor(n * 6); // 9..14
-        else if (grad === 2) H = 7 + Math.floor(n * 5); // 7..11
-        else H = 7 + Math.floor(n * 2); // 7..8
-        const trim = TRIM[grad];
-        const r = hash(bx, bz, 41); // facade pick
-        children.push(...Building({ lot: { bx, bz, w, d, H }, trim, r }));
+
+        ops.push(<Block key={`${x},${y},${z}`} block={blockKey} at={[x, y, z]} />);
       }
     }
   }
+
+  return ops;
 }
 
-// Trees along the roads every ~11 blocks (skirt spans +-2: stay off the edge).
-for (const x of vX) {
-  for (let z = 3; z < SIZE - 2; z += 11) {
-    if (Math.abs(z % 32 - vZ.reduce((a, b) => (Math.abs(b - z) < Math.abs(a - z) ? b : a), 0)) < 4) continue;
-    children.push(...Tree({ at: [x - 2, z] }));
-    children.push(...Tree({ at: [x + 2, z] }));
-  }
-}
-for (const z of vZ) {
-  for (let x = 3; x < SIZE - 2; x += 11) {
-    if (Math.abs(x % 32 - vX.reduce((a, b) => (Math.abs(b - x) < Math.abs(a - x) ? b : a), 0)) < 4) continue;
-    children.push(...Tree({ at: [x, z - 2] }));
-    children.push(...Tree({ at: [x, z + 2] }));
-  }
-}
+const DESIGN_OPS = buildCosmicHandsOps();
 
 export default function Design() {
   return (
-    <div style={{ display: "grid", gap: 16, padding: 16 }}>
-      <Structure name="City 16x16 chunks" size={[SIZE, SIZE_H, SIZE]} viewHeight={620}>
-        {children}
-      </Structure>
-    </div>
+    <Structure name="Cosmic Hands Meteor Frame" size={SIZE} viewHeight={680} showGrid>
+      <GradientStrip blocks={STONE_WAYPOINTS} steps={STONE_WAYPOINTS.length} spacing="distance" />
+      {DESIGN_OPS}
+    </Structure>
   );
 }

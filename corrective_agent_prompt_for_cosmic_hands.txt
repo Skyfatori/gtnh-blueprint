@@ -1,0 +1,159 @@
+========================================================================
+CORRECTIVE PROMPT — REBUILD COSMIC HANDS IN design.jsx
+========================================================================
+
+Stop and completely scrap the current hand geometry in `design.jsx`.
+The current output looks like skeletal tree branches / antlers jutting
+out of a narrow stump instead of sculpted human hands.
+
+Specifically, DO NOT repeat these four failures:
+1. Collapsed Palm: The palm shrank into a thin stem, causing fingers to
+   branch directly off the wrist.
+2. Spider-Leg Fingers: The fingers are way too thin and overly long
+   relative to the palm.
+3. Antler Splay: The fingers diverge wildly in arbitrary 3D directions
+   instead of emerging side-by-side from a single knuckle ridge.
+4. Blind World-Space Guessing: Do not hardcode rotated 3D joint
+   coordinates directly in world space.
+
+Instead, rebuild the hands using a strict 3-stage pipeline:
+  Stage 1: Build ONE canonical, axis-aligned hand in clean LOCAL space.
+  Stage 2: Curl the fingers using constrained Forward Kinematics (FK).
+  Stage 3: Place Left and Right hands in WORLD space via rigid matrices.
+
+Preserve my existing dark stone gradient (`gradientSampler`), baked AO
+shading, recessed purple Lapis Caelestis / Voidstone accents, and 100%
+hollow surface-shell extraction (`nonShellInteriorCubes === 0`).
+
+------------------------------------------------------------------------
+STAGE 1: CANONICAL HAND IN LOCAL SPACE (STRICT PROPORTIONS)
+------------------------------------------------------------------------
+Define a clean local coordinate system for a single Right-Handed
+canonical hand BEFORE any world rotation:
+  - Wrist cut plane: flat at z = 0 (hand extends along +Z)
+  - Inner palm face: faces +X (back of hand faces -X)
+  - Palm width axis: Y (Pinky side at -Y, Index/Thumb side at +Y)
+
+1. SOLID PALM VOLUME (z = 0 to z = 36):
+   The palm MUST be a wide, continuous, sculpted slab—NOT a thin stem.
+   - Width (Y): ~20 blocks at the wrist (z = 0), widening smoothly to
+     ~30-32 blocks across the knuckles (z = 32-36).
+   - Thickness (X): ~9-11 blocks thick across the palm body.
+   - Build the palm core by smooth-unioning (`smin`, k = 3.0) a tapered
+     rounded box / wedge with:
+       * Thenar Mound (Thumb pad): Thick teardrop ellipsoid bulging
+         toward +X on the (+Y, low-Z) quadrant (z = 6..24, y = +4..+15,
+         thickness up to ~13 blocks).
+       * Hypothenar Ridge (Pinky pad): Elongated ridge along the -Y
+         edge (z = 4..30, y = -15..-9, thickness ~10 blocks).
+       * Concave Palm Hollow: Smooth-subtract (`smax`) a shallow
+         ellipsoid from the center of the +X face (z = 14..28, y = -6..6)
+         carving 3-4 blocks inward so the palm cups the meteor.
+       * Dorsal Tendons: Add 4 subtle, low-relief ridges on the -X
+         (back of hand) face fanning from the wrist toward each knuckle.
+
+2. TIGHTLY PACKED KNUCKLE RIDGE (MCP JOINTS):
+   All four fingers MUST emerge side-by-side from the front edge of the
+   palm with ONLY 1 to 2 blocks of air gap between adjacent finger bases.
+   Use these exact local MCP (knuckle) anchor coordinates (x, y, z):
+     - Index  MCP: (0, +11.5, 34.0)
+     - Middle MCP: (0,  +3.5, 36.0)   <-- furthest forward
+     - Ring   MCP: (0,  -4.5, 34.0)
+     - Pinky  MCP: (0, -12.0, 30.0)   <-- stepped back
+
+3. SLENDER (NOT SKELETAL) FINGER DIMENSIONS:
+   Use chained tapered capsules (`sdRoundCone`) with slightly swollen
+   knuckle spheres (+0.4 radius) at each joint, blended into the palm
+   with `smin` (k = 2.0) to form natural webbing.
+   - Finger Radii (base -> middle joint -> tip):
+       * Index:  3.8 -> 3.0 -> 2.3  (diameter ~7.6 tapering to ~4.6)
+       * Middle: 4.0 -> 3.2 -> 2.4  (diameter ~8.0 tapering to ~4.8)
+       * Ring:   3.7 -> 2.9 -> 2.2  (diameter ~7.4 tapering to ~4.4)
+       * Pinky:  3.1 -> 2.4 -> 1.8  (diameter ~6.2 tapering to ~3.6)
+   - Segment Lengths (Proximal / Intermediate / Distal):
+       * Index:  15.0 / 10.0 / 7.5  (total 32.5)
+       * Middle: 17.0 / 11.0 / 8.0  (total 36.0)
+       * Ring:   15.5 / 10.0 / 7.5  (total 33.0)
+       * Pinky:  12.0 /  8.0 / 6.0  (total 26.0)
+
+4. CONSTRAINED FORWARD KINEMATICS (NO ANTLER SPLAY):
+   Compute every finger's joint positions via Forward Kinematics from
+   its MCP anchor:
+   - Curl Plane: All 4 fingers MUST curl strictly INWARD toward +X.
+   - Fan Splay (in the YZ plane): Clamp tightly to subtle, natural
+     angles relative to the +Z axis:
+       * Index:  +9 deg (toward +Y)
+       * Middle: +2 deg
+       * Ring:   -5 deg
+       * Pinky: -12 deg (toward -Y)
+     DO NOT twist fingers sideways out of their curl plane.
+   - Joint Curl Angles (bending toward +X):
+       * MCP (base):   22 to 28 deg
+       * PIP (middle): 32 to 42 deg
+       * DIP (tip):    10 to 16 deg (ease off slightly for the "hover"
+         tension so fingertips don't dig straight into the meteor)
+
+5. OPPOSABLE THUMB (ANCHORED TO THENAR MOUND):
+   - Origin (CMC/MCP base): (+3.5, +13.0, 12.0)
+   - Radii: 4.6 at base -> 3.6 at IP joint -> 2.6 at tip.
+   - Segment Lengths: 14.0 (proximal) / 11.0 (distal).
+   - Orientation: Angle forward (+Z), inward (+X), and downward/outward
+     (+Y) so it forms a strong lower-front cradling arc opposite the
+     four fingers, matching `hand reference.png`.
+
+6. CLEAN FLAT WRIST CUT:
+   - Clip the entire local hand cleanly at `z = 0` with a half-space
+     plane: `d = max(d_hand, -z)`.
+   - Add a 1-block chamfer/bevel around the outer rim of the cut and
+     recess the flat face slightly so the slice looks intentional.
+
+------------------------------------------------------------------------
+STAGE 2: RIGID WORLD PLACEMENT AROUND METEOR AT (0, 0, 0)
+------------------------------------------------------------------------
+Meteor sphere is at (0, 0, 0) with radius R = 34.
+Keep-out levitation shell is R_safe >= 40.0 (no block closer than 40
+blocks to the meteor center).
+
+Transform the canonical hand into world space using rigid rotation +
+translation matrices (do NOT warp or stretch the hand):
+
+- LEFT HAND (-X side):
+  * Mirror the canonical hand along Y (so the thumb sits on the bottom
+    side matching `hand reference.png`), then place the inner palm
+    center near (-43, 0, -6) facing +X toward the meteor core.
+  * Apply a slight forward roll (~15-20 deg) and slight yaw/pitch so
+    the thumb frames the lower-left arc of the meteor and the four
+    spread fingers arch across the upper-left and front face.
+
+- RIGHT HAND (+X side):
+  * Use the opposite-handed mirror, placing the inner palm center near
+    (+43, 0, -6) facing -X toward the meteor core.
+  * Keep the Right Hand slightly more upright than the Left Hand so its
+    concave inner palm is visible from the front camera, with the thumb
+    framing the lower-right rim and the four fingers fanning vertically
+    along the right-front edge.
+
+- CLEARANCES:
+  * Minimum distance from any hand voxel to (0,0,0) MUST be >= 40.0.
+  * Maintain a 12-18 block air gap between Left and Right fingertips
+    across the front center.
+  * Keep the vertical drop column directly above the meteor's top pole
+    100% clear (0 drop-column violations).
+
+------------------------------------------------------------------------
+STAGE 3: MANDATORY ANATOMY SELF-CHECK BEFORE FINISHING
+------------------------------------------------------------------------
+Before reporting success, log and verify these sanity metrics in code:
+1. Mid-Palm Cross-Section Check (at local z = 18):
+   Confirm the palm spans at least 26 blocks in width (Y) and 8-11
+   blocks in thickness (X) as one contiguous solid cross-section.
+2. Knuckle Gap Check:
+   Confirm adjacent finger bases at z = 34 are separated by only 1-3
+   blocks, NOT 10+ blocks.
+3. Finger-to-Palm Ratio:
+   Confirm total palm length (~36) is roughly equal to middle finger
+   length (~36), and finger diameter at base is 7-8 blocks.
+4. Keep-Out & Shell Integrity:
+   Confirm minDistanceToMeteorCenter >= 40.0 and
+   nonShellInteriorCubes === 0.
+========================================================================

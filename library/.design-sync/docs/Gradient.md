@@ -1,30 +1,33 @@
 ---
 category: Placement
 ---
-A box, or a hollow shell, inside a `<Structure>`, filled with a colour gradient between waypoint blocks. The steps in between are real blocks chosen for their colour, compared in a perceptual colour space. Use it for walls that fade from dark stone at the base to pale marble at the top, towers that lighten as they rise, floors that blend one stone into another, or weathered facades.
+A box, hollow shell, radial field, or arbitrary 3D shape inside a `<Structure>`, filled with a colour gradient between waypoint blocks. In-between blocks are matched in CIELAB using CIEDE2000 (default) or CIE76, weighted by texture uniformity so calm flat blocks beat noisy textures.
 
-- `blocks`: the waypoints, in order from the low end of `axis` to the high end, e.g. `["minecraft:obsidian@0", "minecraft:stonebrick@0", "chisel:marble@0"]`. Waypoints can be any full blocks.
-- `from` / `to`: the box, corners inclusive. `hollow` builds only the shell, like `<Hollow>`, and takes `noFloor` / `noCeiling`.
-- `axis`: `"y"` (default, bottom to top), `"x"` (west to east) or `"z"` (north to south).
-- `steps`: how many blocks the strip has. By default there's one per block along the axis.
-- `mode`:
-  - `"bands"` (default): clean stripes;
-  - `"dither"`: bands with scattered edges;
-  - `"noise"`: bands with organic, interlocking edges;
-  - `"map"`: patches from noise alone, with no direction.
-- Noise settings:
-  - `randomness` (0..1, default 0.5): how far noise can push a block, up to 3 steps;
-  - `scale` (default 4): the size of the noise shapes, in blocks;
-  - `octaves` (1..5, default 2): finer detail on top;
-  - `seed` (default 1): change it for another arrangement. The same props always give the same blocks.
-- Which blocks the steps may use:
-  - `pool`: `"opaque"` (default) means full opaque blocks with one texture on every side; `"glass"` means see-through blocks; `"cubes"` means any full block.
-  - Ores, beehives, light sources and busy, speckled textures are left out unless `busy` is set.
-  - `unique` (default true) uses each block at most once in the strip.
+- `blocks`: waypoints in order from low end to high end, e.g. `["Ztones:tile.korpBlock@8", "Ztones:tile.iszmBlock@1", "chisel:laboratoryblock@2"]`.
+- `from` / `to`: bounding box, corners inclusive. `hollow` builds only the shell, and takes `noFloor` / `noCeiling`.
+- `axis`: `"y"` (default, bottom to top), `"x"`, `"z"`, or `"radial"` (fades outward from `center`, defaulting to the box midpoint; use `radialAxes="xz"` for cylindrical/plaza fades).
+- `shape`: optional `(x, y, z, nx, ny, nz) => boolean` mask (`nx, ny, nz` normalized in `-1..1` across `[from..to]`). Bands automatically span the occupied shape extent; `hollow` keeps the outer boundary of the shape.
+- `steps`: number of blocks in the strip. Defaults to spanning the occupied range along `axis`.
+- `mode`: `"bands"` (default), `"dither"`, `"noise"` (coherent interlocking edges), or `"map"` (patches from noise alone).
+- Noise settings: `randomness` (`0..1`, default `0.5`), `scale` (default `4`), `octaves` (`1..5`, default `2`), `seed` (default `1`).
+- Filtering & scoring:
+  - `pool`: `"opaque"` (default), `"glass"`, or `"cubes"`. `busy` allows higher-contrast textures; `unique` (default `true`) avoids repeats.
+  - `metric`: `"ciede2000"` (default) or `"cie76"`.
+  - `uniformity`: weight on texture contrast (`0.30` default; `0` for pure average colour).
+  - `spacing`: `"even"` (default) or `"distance"` (allocates more steps across larger colour jumps).
+  - `exclude` / `avoid` / `mods` / `excludeMods`: hard-exclude or softly steer away from specific blocks or mod IDs.
 
-Like the other placement components, it overwrites what's there, so carve doors and windows with `<Air>` after it. Show the palette it picks with `<GradientStrip>`, using the same `blocks` and `steps`.
+Additional helpers & widgets exported by `gtnh-blueprint`:
+- `gradientSampler(waypoints, steps, opts)`: precomputes a strip and returns `{ sample(x, y, z, t), strip, problems }` for procedural layouts.
+- `nearestBlocks(hexOrRef, opts)` & `<ColorMatcher />`: rank GTNH blocks closest to a `#rrggbb` colour or block ref.
+- `suggestPalette(opts)` & `<PaletteBuilder />`: seeded Base / Wall / Accent / Extra palette generator with slot locking.
 
 ```tsx
-<Gradient blocks={["minecraft:obsidian@0", "minecraft:stonebrick@0", "chisel:marble@0"]}
-  from={[0, 1, 0]} to={[8, 12, 8]} hollow noFloor noCeiling mode="noise" randomness={0.6} />
+<Gradient
+  blocks={["Ztones:tile.korpBlock@8", "Ztones:tile.iszmBlock@1", "chisel:laboratoryblock@2"]}
+  from={[0, 1, 0]} to={[12, 16, 12]}
+  axis="radial" radialAxes="xz"
+  shape={(_x, _y, _z, nx, ny, nz) => nx * nx + nz * nz <= (1 - (ny + 1) * 0.25) ** 2}
+  hollow noFloor mode="noise" randomness={0.5} spacing="distance"
+/>
 ```
