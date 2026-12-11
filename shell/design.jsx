@@ -10,26 +10,23 @@ const CZ = 48;
 const R_METEOR = 34;
 const R_SAFE = 36.0;
 
-// Approved dark stone / cobbled gradient (dark gradiant.png, 12 stops, GTNH 2.9 verified)
+// Approved 14-stop Grimstone-free GTNH 2.9 Survival dark-stone palette (isotropic faces=1, CIELAB L* 4.7 -> 53.3)
 const STONE_WAYPOINTS = [
   "minecraft:coal_block@0",
-  "minecraft:obsidian@0",
-  "etfuturum:blackstone@0",
-  "etfuturum:blackstone@1",
-  "etfuturum:deepslate_bricks@2",
-  "chisel:grimstone@1",
+  "appliedenergistics2:tile.BlockSkyStone@0",
+  "appliedenergistics2:tile.BlockSkyStone@2",
+  "Railcraft:cube@6",
+  "ProjRed|Exploration:projectred.exploration.stone@2",
+  "gregtech:gt.blockgranites@1",
+  "etfuturum:deepslate_bricks@1",
   "etfuturum:deepslate_bricks@0",
   "etfuturum:cobbled_deepslate@0",
-  "etfuturum:deepslate@0",
+  "BiomesOPlenty:ashStone@0",
+  "chisel:nucrete@1",
   "etfuturum:tuff@0",
-  "minecraft:stone@0",
+  "minecraft:stonebrick@2",
   "minecraft:cobblestone@0",
 ];
-
-// Recessed violet/purple crystal accents
-const PURPLE_LAPIS = "ExtraUtilities:greenscreen@10";
-const MAGENTA_LAPIS = "ExtraUtilities:greenscreen@2";
-const VOIDSTONE = "chisel:voidstone@0";
 
 // ---------------- Math & SDF Primitives ----------------
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -565,7 +562,24 @@ function evalWorld(wx, wy, wz, detailOut = null) {
   return dL;
 }
 
-// Expose Stage 1 & Stage 2 functions cleanly for audit checks without touching React output
+// ---------------- Shading & AO ----------------
+const LIGHT_DIR = norm3([0.0, 0.74, 0.67]);
+
+const AO_STEPS = [1.5, 3.5, 7.0, 12.0];
+const AO_WEIGHTS = [0.55, 0.65, 0.90, 0.75];
+const AO_WEIGHT_SUM = 2.85;
+
+function computeAO(wx, wy, wz, nx, ny, nz, d0 = evalWorld(wx, wy, wz)) {
+  let occ = 0;
+  for (let k = 0; k < AO_STEPS.length; k++) {
+    const s = AO_STEPS[k];
+    const dSample = evalWorld(wx + nx * s, wy + ny * s, wz + nz * s);
+    occ += AO_WEIGHTS[k] * clamp(1 - (dSample - d0) / s, 0, 1);
+  }
+  return clamp(1 - 1.75 * (occ / AO_WEIGHT_SUM), 0.12, 1.0);
+}
+
+// Expose Stage 1, Stage 2, and Shading contract cleanly for audit checks without touching React output
 if (typeof globalThis !== "undefined") {
   globalThis.__cosmicHandCanonical = {
     SIZE,
@@ -574,6 +588,7 @@ if (typeof globalThis !== "undefined") {
     CZ,
     R_METEOR,
     R_SAFE,
+    STONE_WAYPOINTS,
     FINGERS: CANONICAL_RIG.fingers,
     THUMB: CANONICAL_RIG.thumb,
     LEFT_RIG,
@@ -585,17 +600,9 @@ if (typeof globalThis !== "undefined") {
     evalCanonicalHand,
     evalFrame,
     evalWorld,
+    computeAO,
   };
 }
-
-// ---------------- Hash & Shading ----------------
-function hash3(x, y, z) {
-  let h = (x * 374761393 + y * 668265263 + z * 2147483647) | 0;
-  h = (h ^ (h >>> 13)) * 1274126177;
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-const LIGHT_DIR = norm3([-0.28, 0.80, 0.52]);
 
 function buildCosmicHandsOps() {
   const [SX, SY, SZ] = SIZE;
@@ -620,17 +627,23 @@ function buildCosmicHandsOps() {
   }
 
   const stoneSampler = gradientSampler(STONE_WAYPOINTS, STONE_WAYPOINTS.length, {
-    spacing: "distance",
-    uniformity: 0.35,
     mode: "noise",
-    randomness: 0.28,
-    scale: 5,
+    randomness: 0.24,
+    scale: 6,
     octaves: 2,
     seed: 17,
   });
 
   const ops = [];
-  const detail = { violetMask: 0, isInner: 0 };
+  const detail = {
+    creviceShadow: 0,
+    ridgeHighlight: 0,
+    isWristRim: 0,
+    isWristRecess: 0,
+    isWristCut: 0,
+    isFingertip: 0,
+    isInner: 0,
+  };
 
   for (let y = 1; y < SY - 1; y++) {
     const wy = y - CY;
@@ -651,6 +664,7 @@ function buildCosmicHandsOps() {
         if (!isShell) continue;
 
         const wx = x - CX;
+        const d0 = distField[i];
         evalWorld(wx, wy, wz, detail);
 
         // Surface normal via SDF gradient
@@ -660,47 +674,27 @@ function buildCosmicHandsOps() {
         const nl = Math.hypot(nx, ny, nz) || 1;
         const n = [nx / nl, ny / nl, nz / nl];
 
-        const diff = Math.max(
-          0,
-          n[0] * LIGHT_DIR[0] + n[1] * LIGHT_DIR[1] + n[2] * LIGHT_DIR[2]
-        );
+        // Symmetric wrap diffuse + underside lift (compensating viewer SHADE[DOWN] = 0.5)
+        const wrap = clamp((dot3(n, LIGHT_DIR) + 0.45) / 1.45, 0, 1);
+        const undersideLift = 0.14 * clamp(-n[1], 0, 1);
 
-        // Crevice / AO approximation from offset SDF step
-        const aoSample = evalWorld(
-          wx + n[0] * 2.5,
-          wy + n[1] * 2.5,
-          wz + n[2] * 2.5
-        );
-        const ao = clamp(aoSample / 2.5, 0.25, 1.0);
+        // 4-step d0-corrected SDF ambient occlusion
+        const ao = computeAO(wx, wy, wz, n[0], n[1], n[2], d0);
 
-        // Subtle rim glow facing toward the meteor center
-        const invR = 1.0 / (Math.hypot(wx, wy, wz) || 1);
-        const meteorFacing = clamp(
-          (-n[0] * wx - n[1] * wy - n[2] * wz) * invR,
-          0,
-          1
-        );
+        // Distance-attenuated meteor rim bounce
+        const rMeteor = Math.hypot(wx, wy, wz) || 1;
+        const meteorFacing = clamp((-n[0] * wx - n[1] * wy - n[2] * wz) / rMeteor, 0, 1);
+        const meteorProx = smoothstep(72, 36, rMeteor);
+        const meteorRim = meteorFacing * (0.55 + 0.45 * meteorProx);
 
-        const h = hash3(x, y, z);
-        let blockKey;
-
-        // Recessed violet highlights on inner palm creases, joint recesses, and wrist bevel
-        if (detail.violetMask > 0.72 && h < 0.36 && meteorFacing > 0.15) {
-          blockKey =
-            h < 0.14
-              ? VOIDSTONE
-              : h < 0.27
-              ? PURPLE_LAPIS
-              : MAGENTA_LAPIS;
-        } else {
-          // Baked shading along dark-stone gradient [0=coal_block .. 1=cobblestone]
-          const shadeT = clamp(
-            0.14 + 0.56 * diff * ao + 0.22 * meteorFacing + 0.10 * clamp((wy + 16) / 48, 0, 1),
-            0.0,
-            0.96
-          );
-          blockKey = stoneSampler.sample(x, y, z, shadeT);
-        }
+        // Anatomical surface modulation + two-lobe key/rim lighting mapped across [0.02, 0.96]
+        const keyOrRim = Math.max(0.82 * wrap, 0.78 * meteorRim) + 0.18 * Math.min(wrap, meteorRim);
+        const rawT =
+          (0.04 + keyOrRim + undersideLift) * (0.16 + 0.84 * ao) -
+          0.17 * detail.creviceShadow +
+          0.16 * detail.ridgeHighlight;
+        const shadeT = mix(0.02, 0.96, Math.pow(clamp(rawT, 0, 1), 0.88));
+        const blockKey = stoneSampler.sample(x, y, z, shadeT);
 
         ops.push(<Block key={`${x},${y},${z}`} block={blockKey} at={[x, y, z]} />);
       }
@@ -715,7 +709,7 @@ const DESIGN_OPS = buildCosmicHandsOps();
 export default function Design() {
   return (
     <Structure name="Cosmic Hands Meteor Frame" size={SIZE} viewHeight={680} showGrid>
-      <GradientStrip blocks={STONE_WAYPOINTS} steps={STONE_WAYPOINTS.length} spacing="distance" />
+      <GradientStrip blocks={STONE_WAYPOINTS} steps={STONE_WAYPOINTS.length} />
       {DESIGN_OPS}
     </Structure>
   );
