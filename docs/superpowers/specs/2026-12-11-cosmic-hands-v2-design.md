@@ -125,8 +125,8 @@ Sampled via `gradientSampler(STONE_WAYPOINTS, STONE_WAYPOINTS.length, { mode: "n
 
 ### D. 3D Shading & Anatomical Surface Modulation
 1. **4-Step `d0`-Corrected SDF Ambient Occlusion:**
-   Probe at `steps = [1.5, 3.5, 7.0, 12.0]` along surface normal `n` using raw `evalWorld` (no keep-out shell), weights `w = [1.0, 0.6, 0.36, 0.216]`:
-   `occ += w * clamp(1 - (evalWorld(p + s*n) - d0) / s, 0, 1)`, `ao = clamp(1 - 1.35 * (occ / wsum), 0.12, 1.0)`.
+   Probe at `steps = [1.5, 3.5, 7.0, 12.0]` along surface normal `n` using raw `evalWorld` (no keep-out shell), weights `w = [0.55, 0.65, 0.90, 0.75]`:
+   `occ += w * clamp(1 - (evalWorld(p + s*n) - d0) / s, 0, 1)`, `ao = clamp(1 - 1.75 * (occ / wsum), 0.12, 1.0)`.
    Produces true darkening inside the 14-block-wide palm hollow and inter-finger webbing without false cliffs.
 2. **Symmetric Key Light + Underside Compensation:**
    - `LIGHT_DIR = norm3([0.0, 0.74, 0.67])` (balanced in X so Left and Right hands shade symmetrically).

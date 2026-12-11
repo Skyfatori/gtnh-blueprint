@@ -207,13 +207,13 @@ async function main() {
     const sliceRuns = (lz) => {
       const runs = [];
       let inRun = false, start = 0;
-      for (let ly = -22; ly <= 22; ly += 0.25) {
+      for (let ly = -22; ly <= 22; ly += 0.1) {
         let hit = false;
-        for (let lx = -12; lx <= 18; lx += 0.25) {
+        for (let lx = -12; lx <= 18; lx += 0.1) {
           if (evalCanon(lx, ly, lz) <= 0) { hit = true; break; }
         }
         if (hit && !inRun) { inRun = true; start = ly; }
-        else if (!hit && inRun) { inRun = false; runs.push([start, ly - 0.25]); }
+        else if (!hit && inRun) { inRun = false; runs.push([start, ly - 0.1]); }
       }
       if (inRun) runs.push([start, 22]);
       const gaps = [];
@@ -278,19 +278,45 @@ async function main() {
     );
     check("stage2: LEFT_FRAME det === -1 and orthonormal", Math.abs(detL + 1) < 1e-4 && orthoErr(api.LEFT_FRAME) < 1e-4, `detL=${detL.toFixed(5)}`);
     check("stage2: RIGHT_FRAME det === +1 and orthonormal", Math.abs(detR - 1) < 1e-4 && orthoErr(api.RIGHT_FRAME) < 1e-4, `detR=${detR.toFixed(5)}`);
+    check(
+      "stage2: LEFT_FRAME dorsal tilt (ex.z < 0) and RIGHT_FRAME open palm (ex.z > 0)",
+      api.LEFT_FRAME.ex[2] < 0 && api.RIGHT_FRAME.ex[2] > 0,
+      `L.ex.z=${api.LEFT_FRAME.ex[2].toFixed(3)}, R.ex.z=${api.RIGHT_FRAME.ex[2].toFixed(3)}`
+    );
 
-    // Handedness / Finger world-Y ordering on both hands
+    if (typeof api.makeBasisFrame === "function") {
+      const throwsOn = (fn) => {
+        try { fn(); return false; } catch { return true; }
+      };
+      const baseValid =
+        throwsOn(() => api.makeBasisFrame({ palmCenter: [0, 0, 0], ezDir: [0, 1, 0], exHint: [1, 0, 0], handedness: 2 })) &&
+        throwsOn(() => api.makeBasisFrame({ palmCenter: [0, 0, 0], ezDir: [0, 0, 0], exHint: [1, 0, 0], handedness: 1 })) &&
+        throwsOn(() => api.makeBasisFrame({ palmCenter: [0, 0, 0], ezDir: [0, 1, 0], exHint: [0, 0, 0], handedness: 1 })) &&
+        throwsOn(() => api.makeBasisFrame({ palmCenter: [0, 0, 0], ezDir: [0, 1, 0], exHint: [0, 2, 0], handedness: 1 }));
+      check("stage2: makeBasisFrame rejects invalid handedness, zero, and collinear inputs", baseValid);
+    }
+
+    // Handedness / Finger world-Y ordering & cohesive curl checks on both hands
     const leftRig = api.LEFT_RIG ?? (api.FINGERS && api.THUMB ? { fingers: api.FINGERS, thumb: api.THUMB } : null);
     const rightRig = api.RIGHT_RIG ?? (api.FINGERS && api.THUMB ? { fingers: api.FINGERS, thumb: api.THUMB } : null);
     if (leftRig && rightRig) {
       const checkHandY = (name, frame, rig) => {
         const index = rig.fingers.find((f) => f.name === "index");
         const middle = rig.fingers.find((f) => f.name === "middle");
+        const ring = rig.fingers.find((f) => f.name === "ring");
+        const pinky = rig.fingers.find((f) => f.name === "pinky");
+        if (!index || !middle || !pinky) {
+          check(`stage2: ${name} index/middle/pinky fingers present`, false, "missing finger spec");
+          return null;
+        }
         const thumbTipLocal = rig.thumb.segs[rig.thumb.segs.length - 1].b;
         const middleTipLocal = middle.segs[middle.segs.length - 1].b;
+        const pinkyTipLocal = pinky.segs[pinky.segs.length - 1].b;
         const indexMcpW = localToWorld(frame, index.origin);
         const middleTipW = localToWorld(frame, middleTipLocal);
+        const pinkyTipW = localToWorld(frame, pinkyTipLocal);
         const thumbTipW = localToWorld(frame, thumbTipLocal);
+        const pinkyCurl = pinky.curlsDeg.reduce((a, b) => a + b, 0);
         check(
           `stage2: ${name} Middle_Tip.y > Thumb_Tip.y`,
           middleTipW[1] > thumbTipW[1],
@@ -301,36 +327,80 @@ async function main() {
           indexMcpW[1] > thumbTipW[1],
           `Index_MCP.y=${indexMcpW[1].toFixed(2)}, Thumb_Tip.y=${thumbTipW[1].toFixed(2)}`
         );
+        check(
+          `stage2: ${name} Middle_Tip.y > Pinky_Tip.y`,
+          middleTipW[1] > pinkyTipW[1],
+          `Middle_Tip.y=${middleTipW[1].toFixed(2)}, Pinky_Tip.y=${pinkyTipW[1].toFixed(2)}`
+        );
+        if (ring) {
+          const ringTipW = localToWorld(frame, ring.segs[ring.segs.length - 1].b);
+          const ringCurl = ring.curlsDeg.reduce((a, b) => a + b, 0);
+          check(
+            `stage2: ${name} Middle_Tip.y >= Ring_Tip.y - 0.5`,
+            middleTipW[1] >= ringTipW[1] - 0.5,
+            `Middle_Tip.y=${middleTipW[1].toFixed(2)}, Ring_Tip.y=${ringTipW[1].toFixed(2)}`
+          );
+          check(
+            `stage2: ${name} ring total curl >= 45 deg`,
+            ringCurl >= 45,
+            `ringCurl=${ringCurl}deg (${ring.curlsDeg.join(",")})`
+          );
+        }
+        check(
+          `stage2: ${name} pinky total curl >= 35 deg`,
+          pinkyCurl >= 35,
+          `pinkyCurl=${pinkyCurl}deg (${pinky.curlsDeg.join(",")})`
+        );
         return { index, middle, indexTipW: localToWorld(frame, index.segs[index.segs.length - 1].b), middleTipW };
       };
       const lTips = checkHandY("Left", api.LEFT_FRAME, leftRig);
       const rTips = checkHandY("Right", api.RIGHT_FRAME, rightRig);
 
       // Front fingertip air gap between Left and Right Index/Middle tips
-      const lCandidates = [
-        { name: "L_Index", pos: lTips.indexTipW, r: lTips.index.segs[lTips.index.segs.length - 1].r2 },
-        { name: "L_Middle", pos: lTips.middleTipW, r: lTips.middle.segs[lTips.middle.segs.length - 1].r2 },
-      ];
-      const rCandidates = [
-        { name: "R_Index", pos: rTips.indexTipW, r: rTips.index.segs[rTips.index.segs.length - 1].r2 },
-        { name: "R_Middle", pos: rTips.middleTipW, r: rTips.middle.segs[rTips.middle.segs.length - 1].r2 },
-      ];
-      let minTipGap = Infinity;
-      let pairLabel = "";
-      for (const lc of lCandidates) {
-        for (const rc of rCandidates) {
-          const d = Math.hypot(lc.pos[0] - rc.pos[0], lc.pos[1] - rc.pos[1], lc.pos[2] - rc.pos[2]) - lc.r - rc.r;
-          if (d < minTipGap) {
-            minTipGap = d;
-            pairLabel = `${lc.name}<->${rc.name}`;
+      if (lTips && rTips) {
+        const lCandidates = [
+          { name: "L_Index", pos: lTips.indexTipW, r: lTips.index.segs[lTips.index.segs.length - 1].r2 },
+          { name: "L_Middle", pos: lTips.middleTipW, r: lTips.middle.segs[lTips.middle.segs.length - 1].r2 },
+        ];
+        const rCandidates = [
+          { name: "R_Index", pos: rTips.indexTipW, r: rTips.index.segs[rTips.index.segs.length - 1].r2 },
+          { name: "R_Middle", pos: rTips.middleTipW, r: rTips.middle.segs[rTips.middle.segs.length - 1].r2 },
+        ];
+        let minTipGap = Infinity;
+        let pairLabel = "";
+        for (const lc of lCandidates) {
+          for (const rc of rCandidates) {
+            const d = Math.hypot(lc.pos[0] - rc.pos[0], lc.pos[1] - rc.pos[1], lc.pos[2] - rc.pos[2]) - lc.r - rc.r;
+            if (d < minTipGap) {
+              minTipGap = d;
+              pairLabel = `${lc.name}<->${rc.name}`;
+            }
           }
         }
+        check(
+          "stage2: front Index/Middle fingertip air gap in 12..18",
+          minTipGap >= 12 && minTipGap <= 18,
+          `gap=${minTipGap.toFixed(2)} (${pairLabel})`
+        );
       }
-      check(
-        "stage2: front Index/Middle fingertip air gap in 12..18",
-        minTipGap >= 12 && minTipGap <= 18,
-        `gap=${minTipGap.toFixed(2)} (${pairLabel})`
-      );
+      // Verify evalFrame(frame, wx, wy, wz, rig, detailOut) matches evalCanonicalHand(lx, ly, lz, rig, detailOut)
+      if (hasEvalCanonical && typeof api.evalFrame === "function") {
+        const testLocal = [0.0, 3.5, 48.0];
+        const testWorld = localToWorld(api.LEFT_FRAME, testLocal);
+        const dCan = { creviceShadow: 0, ridgeHighlight: 0 };
+        const dFrm = { creviceShadow: 0, ridgeHighlight: 0 };
+        const vCan = api.evalCanonicalHand(testLocal[0], testLocal[1], testLocal[2], leftRig, dCan);
+        const vFrm = api.evalFrame(api.LEFT_FRAME, testWorld[0], testWorld[1], testWorld[2], leftRig, dFrm);
+        const matchDetail =
+          Math.abs(vCan - vFrm) < 1e-4 &&
+          Math.abs(dCan.creviceShadow - dFrm.creviceShadow) < 1e-4 &&
+          Math.abs(dCan.ridgeHighlight - dFrm.ridgeHighlight) < 1e-4;
+        check(
+          "stage2: evalFrame(frame, wx, wy, wz, rig, detailOut) matches evalCanonicalHand",
+          matchDetail,
+          `dDiff=${Math.abs(vCan - vFrm).toExponential(2)}`
+        );
+      }
     }
   }
 
@@ -343,7 +413,13 @@ async function main() {
   let sdfBoundarySolid = 0;
   let minRawWy = Infinity, maxRawWy = -Infinity;
 
+  const has5ArgEvalFrame =
+    typeof api.evalFrame === "function" &&
+    (api.evalFrame.length >= 5 || Boolean(api.LEFT_RIG && api.RIGHT_RIG));
   const evalFrameSafe = (frame, rig, wx, wy, wz) => {
+    if (has5ArgEvalFrame && rig) {
+      return api.evalFrame(frame, wx, wy, wz, rig);
+    }
     if (rig) {
       const dx = wx - frame.origin[0];
       const dy = wy - frame.origin[1];
@@ -385,7 +461,7 @@ async function main() {
             if (r < worldMinDist) worldMinDist = r;
           }
           if (rawD <= 0 && worldD > 0) shavedSolid++;
-          if (rawD <= 2.0 && Math.abs(worldD - rawD) > 1e-4) keepOutMismatch++;
+          if (Math.abs(worldD - rawD) > 1e-4) keepOutMismatch++;
         }
       }
     }
@@ -455,7 +531,7 @@ async function main() {
   // ---------------- 3. Palette & Dynamic Range ----------------
   console.log("\n--- Stage 4A: Palette & Dynamic Range ---");
   const bannedAccentRe = /greenscreen|voidstone|neonite|antiBlock|crystalBlock|amethyst/i;
-  const bannedWorldRe = /concrete_powder|gravel|sand|GalacticraftAmunRa|GalaxySpace/i;
+  const bannedWorldRe = /concrete_powder|gravel|sand(?!stone)|GalacticraftAmunRa|GalaxySpace/i;
 
   const mats = grid.materials();
   let unknownBlocks = 0;

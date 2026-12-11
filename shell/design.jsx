@@ -117,12 +117,18 @@ function buildFingerSegments(origin, splayDeg, curlsDeg, lengths, radii) {
       Math.cos(cumCurl) * sy,
       Math.cos(cumCurl) * cz,
     ]);
+    // Unit normal toward inner palmar flexor side, orthogonal to dir in the curl plane
+    const flexNormal = [
+      Math.cos(cumCurl),
+      -Math.sin(cumCurl) * sy,
+      -Math.sin(cumCurl) * cz,
+    ];
     const next = [
       p[0] + dir[0] * lengths[i],
       p[1] + dir[1] * lengths[i],
       p[2] + dir[2] * lengths[i],
     ];
-    segs.push({ a: p, b: next, r1: radii[i], r2: radii[i + 1] });
+    segs.push({ a: p, b: next, r1: radii[i], r2: radii[i + 1], flexNormal });
     p = next;
   }
   return segs;
@@ -210,11 +216,11 @@ function makeHandRig(overrides = {}) {
     const curlsDeg = resolveFingerOverride(fingerCurls, idx, spec.name, spec.curlsDeg);
     return {
       name: spec.name,
-      origin: spec.origin,
+      origin: [...spec.origin],
       splayDeg,
-      curlsDeg,
-      lengths: spec.lengths,
-      radii: spec.radii,
+      curlsDeg: [...curlsDeg],
+      lengths: [...spec.lengths],
+      radii: [...spec.radii],
       segs: buildFingerSegments(spec.origin, splayDeg, curlsDeg, spec.lengths, spec.radii),
     };
   });
@@ -226,7 +232,7 @@ function makeHandRig(overrides = {}) {
     origin: thumbOrigin,
     yawDeg: thumbYaw,
     pitchDeg: thumbPitch,
-    curlsDeg: thumbCurls,
+    curlsDeg: [...thumbCurls],
     lengths: thumbLengths,
     radii: thumbRadii,
     segs: buildThumbSegments(thumbOrigin, thumbYaw, thumbPitch, thumbCurls, thumbLengths, thumbRadii),
@@ -310,11 +316,6 @@ function evalCanonicalHand(lx, ly, lz, rig = CANONICAL_RIG, detailOut = null) {
     if (detailOut) {
       detailOut.creviceShadow = 0;
       detailOut.ridgeHighlight = 0;
-      detailOut.isWristRim = 0;
-      detailOut.isWristRecess = 0;
-      detailOut.isWristCut = 0;
-      detailOut.isFingertip = 0;
-      detailOut.isInner = lx > 1.5 ? 1 : 0;
     }
     const bx = lx < -6.0 ? -6.0 - lx : lx > 40.0 ? lx - 40.0 : 0.0;
     const by = Math.abs(ly) > 26.0 ? Math.abs(ly) - 26.0 : 0.0;
@@ -350,9 +351,19 @@ function evalCanonicalHand(lx, ly, lz, rig = CANONICAL_RIG, detailOut = null) {
         dFinger = smin(dFinger, jD, 0.8);
         if (detailOut && jD < 1.2) {
           const jointProx = 1 - clamp(jD / 1.2, 0, 1);
-          if (lx > s.a[0] + 0.4) {
+          const prevFlex = f.segs[si - 1].flexNormal;
+          const jf = norm3([
+            prevFlex[0] + s.flexNormal[0],
+            prevFlex[1] + s.flexNormal[1],
+            prevFlex[2] + s.flexNormal[2],
+          ]);
+          const flexProj =
+            (lx - s.a[0]) * jf[0] +
+            (ly - s.a[1]) * jf[1] +
+            (lz - s.a[2]) * jf[2];
+          if (flexProj > 0.4) {
             innerCreaseHint = Math.max(innerCreaseHint, jointProx);
-          } else if (lx < s.a[0] - 0.3) {
+          } else if (flexProj < -0.3) {
             dorsalKnuckleHint = Math.max(dorsalKnuckleHint, jointProx);
           }
         }
@@ -389,10 +400,10 @@ function evalCanonicalHand(lx, ly, lz, rig = CANONICAL_RIG, detailOut = null) {
     if (si === 1) {
       const tjD = sdSphere(lx, ly, lz, s.a[0], s.a[1], s.a[2], s.r1 + 0.35);
       dThumb = smin(dThumb, tjD, 0.9);
-      if (detailOut) {
-        const tipD = Math.hypot(lx - s.b[0], ly - s.b[1], lz - s.b[2]) - s.r2;
-        if (tipD < minTipD) minTipD = tipD;
-      }
+    }
+    if (detailOut && si === activeRig.thumb.segs.length - 1) {
+      const tipD = Math.hypot(lx - s.b[0], ly - s.b[1], lz - s.b[2]) - s.r2;
+      if (tipD < minTipD) minTipD = tipD;
     }
   }
   d = smin(d, dThumb, 3.0);
@@ -454,11 +465,6 @@ function evalCanonicalHand(lx, ly, lz, rig = CANONICAL_RIG, detailOut = null) {
       0,
       1
     );
-    detailOut.isWristRim = wristRimMask;
-    detailOut.isWristRecess = wristRecessMask;
-    detailOut.isWristCut = clamp(Math.max(wristRimMask, wristRecessMask), 0, 1);
-    detailOut.isFingertip = tipMask;
-    detailOut.isInner = lx > 1.5 ? 1 : 0;
   }
 
   return d;
@@ -479,13 +485,30 @@ function cross3(a, b) {
 }
 
 function makeBasisFrame({ palmCenter, palmLocalZ = 18, ezDir, exHint, handedness }) {
-  const ez = norm3(ezDir);
+  if (handedness !== 1 && handedness !== -1) {
+    throw new Error(`makeBasisFrame: handedness must be 1 or -1, got ${handedness}`);
+  }
+  const ezLen = Math.hypot(ezDir[0], ezDir[1], ezDir[2]);
+  if (ezLen < 1e-6) {
+    throw new Error("makeBasisFrame: ezDir must be non-zero");
+  }
+  const ez = [ezDir[0] / ezLen, ezDir[1] / ezLen, ezDir[2] / ezLen];
+
+  const exHintLen = Math.hypot(exHint[0], exHint[1], exHint[2]);
+  if (exHintLen < 1e-6) {
+    throw new Error("makeBasisFrame: exHint must be non-zero");
+  }
   const proj = dot3(exHint, ez);
-  const ex = norm3([
+  const exRaw = [
     exHint[0] - proj * ez[0],
     exHint[1] - proj * ez[1],
     exHint[2] - proj * ez[2],
-  ]);
+  ];
+  const exLen = Math.hypot(exRaw[0], exRaw[1], exRaw[2]);
+  if (exLen < 1e-6 * exHintLen) {
+    throw new Error("makeBasisFrame: exHint must not be collinear with ezDir");
+  }
+  const ex = [exRaw[0] / exLen, exRaw[1] / exLen, exRaw[2] / exLen];
   const ey = handedness > 0 ? norm3(cross3(ez, ex)) : norm3(cross3(ex, ez));
   const origin = [
     palmCenter[0] - palmLocalZ * ez[0],
@@ -495,7 +518,7 @@ function makeBasisFrame({ palmCenter, palmLocalZ = 18, ezDir, exHint, handedness
   return { origin, ex, ey, ez, handedness };
 }
 
-function evalFrame(frame, wx, wy, wz, detailOut = null, rig = CANONICAL_RIG) {
+function evalFrame(frame, wx, wy, wz, rig = CANONICAL_RIG, detailOut = null) {
   const dx = wx - frame.origin[0];
   const dy = wy - frame.origin[1];
   const dz = wz - frame.origin[2];
@@ -505,27 +528,27 @@ function evalFrame(frame, wx, wy, wz, detailOut = null, rig = CANONICAL_RIG) {
   return evalCanonicalHand(lx, ly, lz, rig, detailOut);
 }
 
-// Per-hand FK rigs: Left splayed across upper-left-front; Right fanned smoothly along right-front rim
+// Per-hand FK rigs: cohesive natural curls across all 4 fingers with Middle crown arch >= Ring & > Pinky
 const LEFT_RIG = makeHandRig({
   fingerSplay: [11, 3, -4, -10],
   fingerCurls: {
-    index: [16, 26, 12],
-    middle: [18, 28, 12],
-    ring: [12, 18, 9],
-    pinky: [9, 13, 6],
+    index: [19, 29, 12],
+    middle: [20, 30, 12],
+    ring: [20, 29, 13],
+    pinky: [15, 20, 9],
   },
   thumbYaw: 44,
-  thumbPitch: 20,
-  thumbCurls: [10, 22],
+  thumbPitch: 24,
+  thumbCurls: [14, 24],
 });
 
 const RIGHT_RIG = makeHandRig({
   fingerSplay: [9, 4, -4, -9],
   fingerCurls: {
-    index: [20, 31, 13],
-    middle: [22, 32, 13],
-    ring: [10, 14, 7],
-    pinky: [2, 4, 2],
+    index: [20, 32, 13],
+    middle: [21, 34, 14],
+    ring: [20, 30, 13],
+    pinky: [14, 19, 9],
   },
   thumbYaw: 15,
   thumbPitch: 44,
@@ -533,32 +556,32 @@ const RIGHT_RIG = makeHandRig({
 });
 
 // Asymmetric upward-cradling frames hugging R=34 meteor around [0,0,0] with >=36 natural clearance
-// Left hand (-X, det=-1): wrist low-left-back reaching upward-inward-forward, slight dorsal tilt (ex.z < 0)
-// Right hand (+X, det=+1): wrist low-right-back reaching upward-inward-forward, open concave palm (ex.z > 0)
+// Left hand (-X, det=-1): wrist low-left reaching upward-inward-forward, slight dorsal tilt (ex.z < 0)
+// Right hand (+X, det=+1): wrist low-right reaching upward-inward-forward, open concave palm (ex.z > 0)
 const LEFT_FRAME = makeBasisFrame({
-  palmCenter: [-46.6, -5.0, 17.5],
+  palmCenter: [-43.8, -5.4, 24.2],
   palmLocalZ: 18,
-  ezDir: [0.45, 0.85, 0.27],
-  exHint: [0.92, 0.14, -0.14],
+  ezDir: [0.31, 0.935, 0.175],
+  exHint: [0.91, 0.14, -0.06],
   handedness: -1,
 });
 
 const RIGHT_FRAME = makeBasisFrame({
-  palmCenter: [51.3, -4.0, 13.8],
+  palmCenter: [45.0, -3.2, 24.0],
   palmLocalZ: 18,
-  ezDir: [-0.50, 0.845, 0.195],
-  exHint: [-0.88, 0.19, 0.25],
+  ezDir: [-0.30, 0.944, 0.14],
+  exHint: [-0.90, 0.16, 0.14],
   handedness: 1,
 });
 
 function evalWorld(wx, wy, wz, detailOut = null) {
-  const dL = evalFrame(LEFT_FRAME, wx, wy, wz, null, LEFT_RIG);
-  const dR = evalFrame(RIGHT_FRAME, wx, wy, wz, null, RIGHT_RIG);
+  const dL = evalFrame(LEFT_FRAME, wx, wy, wz, LEFT_RIG, null);
+  const dR = evalFrame(RIGHT_FRAME, wx, wy, wz, RIGHT_RIG, null);
   if (dR < dL) {
-    if (detailOut) evalFrame(RIGHT_FRAME, wx, wy, wz, detailOut, RIGHT_RIG);
+    if (detailOut) evalFrame(RIGHT_FRAME, wx, wy, wz, RIGHT_RIG, detailOut);
     return dR;
   }
-  if (detailOut) evalFrame(LEFT_FRAME, wx, wy, wz, detailOut, LEFT_RIG);
+  if (detailOut) evalFrame(LEFT_FRAME, wx, wy, wz, LEFT_RIG, detailOut);
   return dL;
 }
 
@@ -567,7 +590,7 @@ const LIGHT_DIR = norm3([0.0, 0.74, 0.67]);
 
 const AO_STEPS = [1.5, 3.5, 7.0, 12.0];
 const AO_WEIGHTS = [0.55, 0.65, 0.90, 0.75];
-const AO_WEIGHT_SUM = 2.85;
+const AO_WEIGHT_SUM = AO_WEIGHTS.reduce((a, b) => a + b, 0);
 
 function computeAO(wx, wy, wz, nx, ny, nz, d0 = evalWorld(wx, wy, wz)) {
   let occ = 0;
@@ -638,11 +661,6 @@ function buildCosmicHandsOps() {
   const detail = {
     creviceShadow: 0,
     ridgeHighlight: 0,
-    isWristRim: 0,
-    isWristRecess: 0,
-    isWristCut: 0,
-    isFingertip: 0,
-    isInner: 0,
   };
 
   for (let y = 1; y < SY - 1; y++) {
@@ -665,6 +683,8 @@ function buildCosmicHandsOps() {
 
         const wx = x - CX;
         const d0 = distField[i];
+        detail.creviceShadow = 0;
+        detail.ridgeHighlight = 0;
         evalWorld(wx, wy, wz, detail);
 
         // Surface normal via SDF gradient
