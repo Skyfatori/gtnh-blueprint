@@ -3,3 +3,5 @@ data/
 library/demo/demo.js
 library/dist/
 out/
+.worktrees/
+.superpowers/
