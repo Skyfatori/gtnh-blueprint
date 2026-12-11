@@ -1,14 +1,14 @@
 // Cosmic Hands Meteor Frame — 3-Stage Canonical Anatomy & Rigid World Placement
-// Meteor anchor sphere: center [CX, CY, CZ] = [74, 44, 42], R_m = 34 (keep-out R_safe = 40.0)
+// Meteor anchor sphere: center [CX, CY, CZ] = [84, 52, 48], R_m = 34 (keep-out R_safe = 36.0)
 
 const { Structure, Block, GradientStrip, gradientSampler } = window.GtnhBlueprint;
 
-const SIZE = [148, 96, 102];
-const CX = 74;
-const CY = 44;
-const CZ = 42;
+const SIZE = [168, 112, 112];
+const CX = 84;
+const CY = 52;
+const CZ = 48;
 const R_METEOR = 34;
-const R_SAFE = 40.0;
+const R_SAFE = 36.0;
 
 // Approved dark stone / cobbled gradient (dark gradiant.png, 12 stops, GTNH 2.9 verified)
 const STONE_WAYPOINTS = [
@@ -469,46 +469,33 @@ function evalCanonicalHand(lx, ly, lz, rig = CANONICAL_RIG, detailOut = null) {
 
 // ---------------- STAGE 2: Rigid World Transform & Pose Placement ----------------
 
-function makeHandFrame({ origin, mirrorY, mirrorX, pitchDeg, yawDeg, rollDeg }) {
-  // Base orthogonal basis before mirror: canonical +X, +Y, +Z
-  let ex = [mirrorX ? -1 : 1, 0, 0];
-  let ey = [0, mirrorY ? -1 : 1, 0];
-  let ez = [0, 0, 1];
+function dot3(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
 
-  const rotAxis = (v, ax, deg) => {
-    const a = deg * DEG;
-    const c = Math.cos(a);
-    const s = Math.sin(a);
-    if (ax === "X") return [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
-    if (ax === "Y") return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
-    return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
-  };
-
-  // Apply Pitch (X), Yaw (Y), and local Roll around ez (Z)
-  for (const ax of ["X", "Y"]) {
-    const deg = ax === "X" ? pitchDeg : yawDeg;
-    ex = rotAxis(ex, ax, deg);
-    ey = rotAxis(ey, ax, deg);
-    ez = rotAxis(ez, ax, deg);
-  }
-  const r = rollDeg * DEG;
-  const cr = Math.cos(r);
-  const sr = Math.sin(r);
-  const exRolled = [
-    ex[0] * cr + ey[0] * sr,
-    ex[1] * cr + ey[1] * sr,
-    ex[2] * cr + ey[2] * sr,
+function cross3(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
   ];
-  const eyRolled = [
-    -ex[0] * sr + ey[0] * cr,
-    -ex[1] * sr + ey[1] * cr,
-    -ex[2] * sr + ey[2] * cr,
-  ];
-  ex = norm3(exRolled);
-  ey = norm3(eyRolled);
-  ez = norm3(ez);
+}
 
-  return { origin, ex, ey, ez };
+function makeBasisFrame({ palmCenter, palmLocalZ = 18, ezDir, exHint, handedness }) {
+  const ez = norm3(ezDir);
+  const proj = dot3(exHint, ez);
+  const ex = norm3([
+    exHint[0] - proj * ez[0],
+    exHint[1] - proj * ez[1],
+    exHint[2] - proj * ez[2],
+  ]);
+  const ey = handedness > 0 ? norm3(cross3(ez, ex)) : norm3(cross3(ex, ez));
+  const origin = [
+    palmCenter[0] - palmLocalZ * ez[0],
+    palmCenter[1] - palmLocalZ * ez[1],
+    palmCenter[2] - palmLocalZ * ez[2],
+  ];
+  return { origin, ex, ey, ez, handedness };
 }
 
 function evalFrame(frame, wx, wy, wz, detailOut = null, rig = CANONICAL_RIG) {
@@ -521,39 +508,61 @@ function evalFrame(frame, wx, wy, wz, detailOut = null, rig = CANONICAL_RIG) {
   return evalCanonicalHand(lx, ly, lz, rig, detailOut);
 }
 
-// Asymmetric sculptural hand frames hugging R=34 meteor around [0,0,0]
-// Left hand (-X): palm facing +X, ~18 deg forward roll, wrist back-left-low reaching forward-up
-// Right hand (+X): opposite-handed mirror, slightly higher and more upright so concave palm shows
-const LEFT_FRAME = makeHandFrame({
-  origin: [-52.0, -14.0, -6.0],
-  mirrorX: false,
-  mirrorY: true,
-  pitchDeg: -19,
-  yawDeg: 19.5,
-  rollDeg: -16,
+// Per-hand FK rigs: Left splayed across upper-left-front; Right fanned smoothly along right-front rim
+const LEFT_RIG = makeHandRig({
+  fingerSplay: [11, 3, -4, -10],
+  fingerCurls: {
+    index: [16, 26, 12],
+    middle: [18, 28, 12],
+    ring: [12, 18, 9],
+    pinky: [9, 13, 6],
+  },
+  thumbYaw: 44,
+  thumbPitch: 20,
+  thumbCurls: [10, 22],
 });
 
-const RIGHT_FRAME = makeHandFrame({
-  origin: [52.0, -10.0, -5.5],
-  mirrorX: true,
-  mirrorY: true,
-  pitchDeg: -22,
-  yawDeg: -19.5,
-  rollDeg: -7,
+const RIGHT_RIG = makeHandRig({
+  fingerSplay: [9, 4, -4, -9],
+  fingerCurls: {
+    index: [20, 31, 13],
+    middle: [22, 32, 13],
+    ring: [10, 14, 7],
+    pinky: [2, 4, 2],
+  },
+  thumbYaw: 15,
+  thumbPitch: 44,
+  thumbCurls: [22, 24],
+});
+
+// Asymmetric upward-cradling frames hugging R=34 meteor around [0,0,0] with >=36 natural clearance
+// Left hand (-X, det=-1): wrist low-left-back reaching upward-inward-forward, slight dorsal tilt (ex.z < 0)
+// Right hand (+X, det=+1): wrist low-right-back reaching upward-inward-forward, open concave palm (ex.z > 0)
+const LEFT_FRAME = makeBasisFrame({
+  palmCenter: [-46.6, -5.0, 17.5],
+  palmLocalZ: 18,
+  ezDir: [0.45, 0.85, 0.27],
+  exHint: [0.92, 0.14, -0.14],
+  handedness: -1,
+});
+
+const RIGHT_FRAME = makeBasisFrame({
+  palmCenter: [51.3, -4.0, 13.8],
+  palmLocalZ: 18,
+  ezDir: [-0.50, 0.845, 0.195],
+  exHint: [-0.88, 0.19, 0.25],
+  handedness: 1,
 });
 
 function evalWorld(wx, wy, wz, detailOut = null) {
-  const dL = evalFrame(LEFT_FRAME, wx, wy, wz, detailOut);
-  const dR = evalFrame(RIGHT_FRAME, wx, wy, wz, detailOut ? {} : null);
-  let d = dL;
+  const dL = evalFrame(LEFT_FRAME, wx, wy, wz, null, LEFT_RIG);
+  const dR = evalFrame(RIGHT_FRAME, wx, wy, wz, null, RIGHT_RIG);
   if (dR < dL) {
-    d = dR;
-    if (detailOut) evalFrame(RIGHT_FRAME, wx, wy, wz, detailOut);
+    if (detailOut) evalFrame(RIGHT_FRAME, wx, wy, wz, detailOut, RIGHT_RIG);
+    return dR;
   }
-  // Smooth meteor keep-out safety guard (only kicks in if any edge tries to breach R_SAFE = 40)
-  const rMeteor = Math.hypot(wx, wy, wz);
-  d = smax(d, R_SAFE - rMeteor, 0.8);
-  return d;
+  if (detailOut) evalFrame(LEFT_FRAME, wx, wy, wz, detailOut, LEFT_RIG);
+  return dL;
 }
 
 // Expose Stage 1 & Stage 2 functions cleanly for audit checks without touching React output
@@ -567,9 +576,12 @@ if (typeof globalThis !== "undefined") {
     R_SAFE,
     FINGERS: CANONICAL_RIG.fingers,
     THUMB: CANONICAL_RIG.thumb,
+    LEFT_RIG,
+    RIGHT_RIG,
     LEFT_FRAME,
     RIGHT_FRAME,
     makeHandRig,
+    makeBasisFrame,
     evalCanonicalHand,
     evalFrame,
     evalWorld,
